@@ -4,7 +4,7 @@ import { createHandler } from '../supabase/functions/publish-portfolio/handler.m
 const projectURL='https://fixture.supabase.co',githubToken='github_pat_TEST_ONLY_NOT_A_REAL_CREDENTIAL_123456789';
 const version='a'.repeat(64);
 function fixture({configured=true,admin=true,userStatus=200,githubStatus=204,claim={claimed:true,request_id:'11111111-1111-4111-8111-111111111111',state:'requesting'}}={}){
- const calls=[];
+ const calls=[],diagnostics=[];
  const fetcher=async(address,options={})=>{
   const url=new URL(address);calls.push({url,options});
   assert.equal(options.redirect,'error');
@@ -24,7 +24,7 @@ function fixture({configured=true,admin=true,userStatus=200,githubStatus=204,cla
   assert.deepEqual(JSON.parse(options.body),{ref:'main'});
   return new Response(githubStatus===204?null:'PRIVATE_GITHUB_ERROR_'+githubToken,{status:githubStatus});
  };
- return {calls,handler:createHandler({projectURL,githubToken:configured?githubToken:'',fetcher})};
+ return {calls,diagnostics,handler:createHandler({projectURL,githubToken:configured?githubToken:'',fetcher,onDiagnostic:event=>diagnostics.push(event)})};
 }
 function request(body={mode:'publish',source_version:version},extra={}){
  return new Request('https://fixture.supabase.co/functions/v1/publish-portfolio',{method:'POST',headers:{origin:'https://camylle-teske.com.br',authorization:'Bearer user.payload.signature',apikey:'sb_publishable_fixture','content-type':'application/json',...extra},body:JSON.stringify(body)});
@@ -68,4 +68,5 @@ test('duplicate requests and daily limits never call GitHub; errors never expose
  const f=fixture({githubStatus:403}),r=await f.handler(request());assert.equal(r.status,502);
  const output=await r.text();for(const forbidden of [githubToken,'PRIVATE_GITHUB_ERROR','user.payload.signature'])assert.ok(!output.includes(forbidden));
  assert.equal(JSON.parse(f.calls.at(-1).options.body).p_action,'fail');
+ assert.deepEqual(f.diagnostics,[{stage:'github',http_status:403}]);
 });

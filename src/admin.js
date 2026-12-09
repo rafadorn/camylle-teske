@@ -1,5 +1,7 @@
 import { mountAnalytics } from './admin-analytics.js';
 import { mountPublication } from './admin-publication.js';
+import { publicationVersion } from './publication.js';
+import { requestPublication } from './backend.js';
 import './admin-base.css';
 import './admin.css';
 import './layout.css';
@@ -221,12 +223,12 @@ function openCoverLayout() {
   window.scrollTo(0, 0);
 }
 
-function overview(notice = '') {
+function overview(notice = '', publicationRequest = null) {
   root.innerHTML = `<section><div class="panel-heading"><div><p class="eyebrow">Seu portfólio</p><h1>Trabalhos</h1><p class="muted">${projects.filter(p => p.status === 'published').length} publicados · ${projects.filter(p => p.status === 'draft').length} rascunhos</p></div><div class="heading-actions"><button class="plain" id="logout" type="button">Sair</button><button class="secondary" id="layout" type="button">Montar layout da grade</button><button class="primary" id="new" type="button">Novo trabalho</button></div></div><p data-message aria-live="polite">${e(notice)}</p><div class="work-list">${projects.map((p, i) => `<article class="work-row"><div class="row-image">${p.media.length ? `<img src="${e((p.media.find(m => m.path === p.cover_path) || p.media[0]).url)}" alt="">` : '<span>Sem capa</span>'}</div><div class="row-info"><h2>${e(p.title)}</h2><p>${e(p.category || 'Categoria a preencher')}</p><span class="status-pill${p.status === 'draft' ? ' draft' : ''}">${p.status === 'published' ? 'Publicado' : 'Rascunho'}</span></div><div class="row-actions"><div class="order-actions"><button type="button" data-move="${i}" data-direction="-1" aria-label="Subir ${e(p.title)}" ${i === 0 ? 'disabled' : ''}>Subir</button><button type="button" data-move="${i}" data-direction="1" aria-label="Descer ${e(p.title)}" ${i === projects.length - 1 ? 'disabled' : ''}>Descer</button></div><button class="secondary" type="button" data-edit="${p.id}">Editar</button></div></article>`).join('') || '<div class="empty-state"><h2>Seu próximo trabalho começa aqui.</h2><p>Adicione as imagens e conte um pouco sobre o projeto.</p></div>'}</div></section>`;
   root.querySelector('#logout').addEventListener('click', signOut);
   root.querySelector('#new').addEventListener('click', () => openEditor());
   root.querySelector('#layout').addEventListener('click', openCoverLayout);
-  mountPublication(root.querySelector('.work-list'), { projects, base, auth });
+  mountPublication(root.querySelector('.work-list'), { projects, base, auth, publicationRequest });
   mountAnalytics(root.querySelector('.work-list'), { client, auth, expired, friendlyError, base });
   root.querySelectorAll('[data-edit]').forEach(button => button.addEventListener('click', () => openEditor(projects.find(p => p.id === button.dataset.edit))));
   root.querySelectorAll('[data-move]').forEach(button => button.addEventListener('click', async () => {
@@ -473,14 +475,26 @@ async function persist(status) {
     dirty = false;
     const removed = editing.originalPaths.filter(path => !record.media.some(m => m.path === path));
     let notice = status === 'published' ? 'Trabalho salvo para publicação. Confira abaixo quando a versão pública estiver atualizada.' : 'Rascunho salvo. Se estava publicado, a retirada será aplicada na próxima publicação do site.';
+    let cleanupNotice = '';
     try { await removeImages(removed); }
-    catch (error) { if (!current() || expired(error)) return; notice += ' Algumas imagens antigas precisam de limpeza no armazenamento.'; }
+    catch (error) { if (!current() || expired(error)) return; cleanupNotice = ' Algumas imagens antigas precisam de limpeza no armazenamento.'; }
     if (!current()) return;
     saving = false; leaveEditor();
     try {
       const loaded = await listProjects(true);
       if (!auth.current(ticket) || editor) return;
-      projects = loaded; overview(notice);
+      let publicationRequest = null;
+      if (status === 'published') {
+        // Saving with this explicit action also requests publication when the
+        // public content already matches. The server coalesces duplicate requests.
+        message('Trabalho salvo. Solicitando publicação…');
+        try { publicationRequest = await requestPublication(await publicationVersion(loaded)); }
+        catch { publicationRequest = {configured:true,state:'failed',requested:false}; }
+        if (!auth.current(ticket) || editor) return;
+        if (publicationRequest?.requested) notice = 'Trabalho salvo. Publicação solicitada.';
+        else if (publicationRequest?.state !== 'setup_required') notice = 'Trabalho salvo. Não foi possível solicitar a publicação agora; confira o aviso abaixo. Não é necessário reenviar as imagens.';
+      }
+      projects = loaded; overview(notice + cleanupNotice, publicationRequest);
     } catch (error) {
       if (!auth.current(ticket) || editor || expired(error)) return;
       root.innerHTML = '<div class="login-card"><h1>Trabalho salvo.</h1><p>Não foi possível atualizar a lista agora.</p><button class="secondary" id="reload">Atualizar lista</button><p data-message aria-live="polite"></p></div>';

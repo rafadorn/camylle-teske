@@ -95,6 +95,7 @@ try {
       if (body.mode === 'status') return json(publicationDispatch);
       assert.deepEqual(Object.keys(body).sort(),['mode','source_version'],'the browser cannot choose the repository, workflow or ref');
       assert.match(body.source_version,/^[a-f0-9]{64}$/);
+      if (!publicationDispatch.configured) return json({configured:false,state:'setup_required',requested:false},503);
       if (publicationFails) return json({message:'Unavailable'},503);
       publicationRequests++;
       publicationDispatch = {configured:true,state:'requested'};
@@ -325,6 +326,19 @@ try {
   await publishFixture();
   await page.locator('[data-publication-state="current"]').waitFor({timeout:25000});
   assert.equal(await page.locator('[data-publication-help]').isVisible(),false);
+  // The explicit publish action must reach the server even if no content changed.
+  const beforeRepublish = publication.source_version, beforeRequests = publicationRequests;
+  await page.locator('.work-row').filter({hasText:'Novo projeto de teste'}).getByRole('button',{name:'Editar',exact:true}).click();
+  await page.getByRole('button',{name:'Salvar e manter publicado',exact:true}).click();
+  await page.getByText('Trabalho salvo. Publicação solicitada.',{exact:true}).waitFor();
+  assert.equal(publicationRequests,beforeRequests+1,'an unchanged save still requests publication exactly once');
+  assert.equal((await fixtureSnapshot(projects)).source_version,beforeRepublish,'test does not require altering the published work');
+  publicationFails = true;
+  await page.locator('.work-row').filter({hasText:'Novo projeto de teste'}).getByRole('button',{name:'Editar',exact:true}).click();
+  await page.getByRole('button',{name:'Salvar e manter publicado',exact:true}).click();
+  await page.getByText('Trabalho salvo. Não foi possível solicitar a publicação agora; confira o aviso abaixo. Não é necessário reenviar as imagens.',{exact:true}).waitFor();
+  assert.equal(projects.filter(project=>project.slug==='novo-projeto-de-teste').length,1,'a failed dispatch cannot duplicate or undo the saved work');
+  publicationFails = false;
   await publicPage.reload();
   await publicPage.getByRole('link', { name: 'Ver projeto Novo projeto de teste', exact: true }).waitFor();
   assert.equal(await publicPage.locator('.project').count(), 7);
@@ -529,6 +543,7 @@ try {
     if (await mobile.locator('.privacy-banner').isVisible()) await mobile.getByRole('button', { name: 'Recusar', exact: true }).click();
     if (width === 390) await mobile.screenshot({ path: 'test-results/cover-mobile.png', fullPage: true });
     await mobile.getByRole('link', { name: 'Projetos', exact: true }).click();
+    await mobile.locator('main[data-publication-ready="true"]').waitFor();
     await mobile.locator('.project').first().waitFor();
     if (await mobile.locator('.privacy-banner').isVisible()) await mobile.getByRole('button', { name: 'Recusar', exact: true }).click();
     assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `overflow ${width}`);

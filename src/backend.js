@@ -88,10 +88,23 @@ export async function reorderProjects(ids) {
   check(await client.rpc('reorder_projects', { project_ids: ids }));
 }
 
+async function invokePublication(body) {
+  const result = await client.functions.invoke('publish-portfolio',{body});
+  if (result.error?.context instanceof Response) {
+    try {
+      const failure = await result.error.context.clone().json();
+      if (typeof failure?.configured === 'boolean' && ['setup_required','failed','rate_limited'].includes(failure.state)) {
+        return {configured:failure.configured,state:failure.state,requested:false};
+      }
+    } catch { /* Unknown errors follow the normal error path, without exposing response content. */ }
+  }
+  return check(result);
+}
+
 export async function publicationDispatchState() {
-  return check(await client.functions.invoke('publish-portfolio',{body:{mode:'status'}}));
+  return invokePublication({mode:'status'});
 }
 
 export async function requestPublication(sourceVersion) {
-  return check(await client.functions.invoke('publish-portfolio',{body:{mode:'publish',source_version:sourceVersion}}));
+  return invokePublication({mode:'publish',source_version:sourceVersion});
 }

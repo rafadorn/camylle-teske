@@ -17,7 +17,7 @@ async function payload(request) {
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
 }
 
-export function createHandler({projectURL,githubToken,fetcher=fetch}) {
+export function createHandler({projectURL,githubToken,fetcher=fetch,onDiagnostic=()=>{}}) {
   const configured=/^github_pat_[A-Za-z0-9_]{20,250}$/.test(githubToken);
   return async request=>{
     const origin=request.headers.get('origin');
@@ -46,7 +46,10 @@ export function createHandler({projectURL,githubToken,fetcher=fetch}) {
       const allowed=await fetcher(projectURL+'/rest/v1/rpc/portfolio_access',{method:'POST',redirect:'error',signal:AbortSignal.timeout(4000),headers:auth,body:'{}'});
       if(!allowed.ok)return reply(503,{error:'access_check'});
       if(await allowed.json()!==true)return reply(403,{error:'access'});
-      if(!configured)return reply(body.mode==='status'?200:503,{configured:false,state:'setup_required',requested:false});
+      if(!configured){
+        if(body.mode==='publish')onDiagnostic({stage:'configuration',reason:'missing_or_invalid_token'});
+        return reply(body.mode==='status'?200:503,{configured:false,state:'setup_required',requested:false});
+      }
       if(body.mode==='status')return reply(200,{configured:true,...await rpc('status')});
       const claim=await rpc('claim',body.source_version);
       if(!claim.claimed)return reply(claim.state==='rate_limited'?429:202,{configured:true,state:claim.state,requested:claim.state==='requested'||claim.state==='requesting'});
@@ -56,7 +59,8 @@ export function createHandler({projectURL,githubToken,fetcher=fetch}) {
         // token or portfolio field is forwarded to GitHub, and no redirects follow.
         const result=await fetcher(ENDPOINT,{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+githubToken,Accept:'application/vnd.github+json','Content-Type':'application/json','User-Agent':'camy-portfolio-publication','X-GitHub-Api-Version':'2022-11-28'},body:'{"ref":"main"}'});
         accepted=result.ok;
-      }catch{ /* Never expose request headers, response bodies or credential errors. */ }
+        if(!accepted)onDiagnostic({stage:'github',http_status:result.status});
+      }catch{onDiagnostic({stage:'github',reason:'network_failure'});}
       try{await rpc(accepted?'complete':'fail',body.source_version,claim.request_id);}catch{ /* A short lease allows a safe retry if confirmation fails. */ }
       return reply(accepted?202:502,{configured:true,state:accepted?'requested':'failed',requested:accepted});
     }catch{return reply(503,{error:'unavailable',requested:false});}

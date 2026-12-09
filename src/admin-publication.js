@@ -1,7 +1,7 @@
 import { publicationVersion, validateStatus, STATUS_FILE } from './publication.js';
 import { publicationDispatchState, requestPublication } from './backend.js';
 
-export function mountPublication(anchor, { projects, base, auth, fetcher = fetch }) {
+export function mountPublication(anchor, { projects, base, auth, publicationRequest = null, fetcher = fetch }) {
   const ticket = auth.capture();
   const section = document.createElement('aside');
   section.className = 'publication-status';
@@ -12,7 +12,7 @@ export function mountPublication(anchor, { projects, base, auth, fetcher = fetch
   const publish = section.querySelector('[data-publish-now]');
   const help = section.querySelector('[data-publication-help]');
   const current = () => auth.current(ticket) && section.isConnected;
-  let timer, checking = false, requesting = false, remaining = 40, attempted = false, expectedVersion;
+  let timer, checking = false, requesting = false, remaining = 40, attempted = Boolean(publicationRequest?.configured), expectedVersion;
   async function update(automatic = false) {
     if (!current() || checking) return;
     clearTimeout(timer);
