@@ -25,8 +25,9 @@ client_roles as (
 ),
 target_tables as (
   select expected.name, c.oid, c.relowner, c.relrowsecurity, c.relforcerowsecurity
-  from (values ('public.projects'), ('private.portfolio_admins'), ('storage.objects')) as expected(name)
+  from (values ('public.projects'), ('private.portfolio_admins'), ('storage.objects'), ('private.portfolio_publication_requests')) as expected(name)
   left join pg_catalog.pg_class c on c.oid = pg_catalog.to_regclass(expected.name)
+  where expected.name <> 'private.portfolio_publication_requests' or c.oid is not null
 ),
 -- PostgreSQL 18 catalogs NOT NULL as constraints; attnotnull below checks them on every version.
 table_shape as (
@@ -83,12 +84,17 @@ policy_report as (
 -- Hashes do prosrc bruto de schema.sql. Mudanças no SQL
 -- precisam atualizar este baseline depois de revisão; hashes não são assinaturas.
 expected_functions(signature, definer, volatility, public_execute, anon_execute, authenticated_execute, source_hash) as (
-  values
+  select * from (values
     ('private.is_portfolio_admin()', true, 's', false, true, true, '6a03437f59a0c795bd9e9ba01abf18c1'),
     ('public.portfolio_access()', false, 's', false, false, true, 'e8e91343a489d07fbaf28a965b96b075'),
     ('public.valid_portfolio_media(uuid,jsonb)', false, 'i', true, true, true, '3952fcc0b892c1df417711aad52c2316'),
     ('private.touch_project()', false, 'v', true, true, true, 'abc24736eedbd3caddc31fa9ffa658a6'),
-    ('public.reorder_projects(uuid[])', false, 'v', false, false, true, '2aeb9872d460201d8d03c224375126a8')
+    ('public.reorder_projects(uuid[])', false, 'v', false, false, true, '2aeb9872d460201d8d03c224375126a8'),
+    ('private.portfolio_publication_control(text,text,uuid)', true, 'v', false, false, true, '502f434d5809d46b71fc8ab9b3c0148a'),
+    ('public.portfolio_publication_control(text,text,uuid)', false, 'v', false, false, true, 'a834506ed7fd6293505504a0cf5c1984')
+  ) as expected(signature, definer, volatility, public_execute, anon_execute, authenticated_execute, source_hash)
+  where signature not in ('private.portfolio_publication_control(text,text,uuid)', 'public.portfolio_publication_control(text,text,uuid)')
+    or pg_catalog.to_regclass('private.portfolio_publication_requests') is not null
 ),
 actual_functions as (
   select e.*, p.oid, p.prosecdef, p.provolatile::text as actual_volatility,
@@ -117,7 +123,7 @@ table_privileges as (
   select t.name as table_name, r.name as role_name, t.oid,
     array(select privilege from unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) privilege
       where pg_catalog.has_table_privilege(r.oid, t.oid, privilege) order by privilege) as privileges,
-    case when t.name = 'private.portfolio_admins' then array[]::text[]
+    case when t.name like 'private.%' then array[]::text[]
       when r.name = 'anon' then array['SELECT']
       else array['DELETE', 'INSERT', 'SELECT', 'UPDATE'] end as expected_privileges
   from target_tables t cross join client_roles r where t.name <> 'storage.objects'

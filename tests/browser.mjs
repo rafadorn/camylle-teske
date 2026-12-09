@@ -65,6 +65,7 @@ try {
   }
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   let allowAdmin = true, recoverFails = false, passwordUpdateFails = false;
+  let publicationDispatch = { configured:false, state:'setup_required' }, publicationRequests = 0, publicationFails = false;
   let passwordUpdates = 0;
   const tokenPart = value => Buffer.from(JSON.stringify(value)).toString('base64url');
   const user = { id: '11111111-1111-4111-8111-111111111111', aud: 'authenticated', role: 'authenticated', email: 'camy@example.test', app_metadata: {}, user_metadata: {} };
@@ -89,6 +90,16 @@ try {
     if (url.pathname === '/auth/v1/recover') return recoverFails ? json({ msg: 'Falha temporária no envio.', code: 'email_send_failed' }, 400) : json({});
     if (url.pathname === '/auth/v1/logout') return json({});
     if (url.pathname === '/rest/v1/rpc/portfolio_access') return json(allowAdmin);
+    if (url.pathname === '/functions/v1/publish-portfolio') {
+      if (!allowAdmin) return json({code:'42501'},403);
+      if (body.mode === 'status') return json(publicationDispatch);
+      assert.deepEqual(Object.keys(body).sort(),['mode','source_version'],'the browser cannot choose the repository, workflow or ref');
+      assert.match(body.source_version,/^[a-f0-9]{64}$/);
+      if (publicationFails) return json({message:'Unavailable'},503);
+      publicationRequests++;
+      publicationDispatch = {configured:true,state:'requested'};
+      return json({requested:true});
+    }
     if (url.pathname === '/rest/v1/rpc/portfolio_analytics') return allowAdmin ? json([{ view_day: brazilDay(), page_path: '/', views: 3 }, { view_day: brazilDay(), page_path: '/sobre/', views: 2 }]) : json({ message: 'permission denied', code: '42501' }, 403);
     if (url.pathname === '/functions/v1/record-portfolio-view') { analyticsEvents.push({ body, headers: request.headers() }); return route.fulfill({ status: 204 }); }
     if (url.pathname === '/rest/v1/rpc/reorder_projects') { projects = body.project_ids.map((id, i) => ({ ...projects.find(p => p.id === id), position: i + 1, updated_at: nextVersion() })); return json(null); }
@@ -294,14 +305,25 @@ try {
   await page.getByText('Trabalho salvo para publicação. Confira abaixo quando a versão pública estiver atualizada.').waitFor();
   await page.locator('[data-publication-state="pending"]').waitFor();
   assert.ok((await page.locator('[data-publication-message]').textContent()).includes('Não é necessário enviar as imagens novamente.'));
+  assert.ok((await page.locator('[data-publication-message]').textContent()).includes('aguardando ativação'));
+  assert.equal(await page.getByRole('button',{name:'Publicar agora',exact:true}).isVisible(),false);
   await page.getByText('Publicar sem esperar a sincronização',{exact:true}).click();
   assert.equal(await page.getByRole('link',{name:'Abrir publicação manual no GitHub ↗',exact:true}).getAttribute('href'),'https://github.com/rafadorn/camylle-teske/actions/workflows/pages.yml');
+  publicationDispatch = {configured:true,state:'failed'};
+  publicationFails = true;
+  await page.getByRole('button',{name:'Atualizar status',exact:true}).click();
+  await page.getByRole('button',{name:'Publicar agora',exact:true}).click();
+  await page.getByText('Não foi possível acionar a publicação agora. Seus trabalhos continuam salvos; tente novamente ou use a publicação manual.',{exact:true}).waitFor();
+  assert.equal(projects.filter(project=>project.slug==='novo-projeto-de-teste').length,1,'publication failures never repeat or lose the saved work');
+  publicationFails = false;
+  await page.getByRole('button',{name:'Publicar agora',exact:true}).click();
+  await page.getByText(/Publicação solicitada\. O site está sendo preparado/).waitFor();
+  assert.equal(publicationRequests,1);
   await publicPage.reload();
   await publicPage.locator('main[data-publication-ready="true"]').waitFor();
   assert.equal(await publicPage.getByRole('link',{name:'Ver projeto Novo projeto de teste',exact:true}).count(),0,'saving alone does not replace the delivered public version');
   await publishFixture();
-  await page.getByRole('button',{name:'Atualizar status',exact:true}).click();
-  await page.locator('[data-publication-state="current"]').waitFor();
+  await page.locator('[data-publication-state="current"]').waitFor({timeout:25000});
   assert.equal(await page.locator('[data-publication-help]').isVisible(),false);
   await publicPage.reload();
   await publicPage.getByRole('link', { name: 'Ver projeto Novo projeto de teste', exact: true }).waitFor();

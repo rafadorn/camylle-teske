@@ -87,3 +87,11 @@ export async function deleteProject(id, paths, shouldContinue = () => true) {
 export async function reorderProjects(ids) {
   check(await client.rpc('reorder_projects', { project_ids: ids }));
 }
+
+export async function publicationDispatchState() {
+  return check(await client.functions.invoke('publish-portfolio',{body:{mode:'status'}}));
+}
+
+export async function requestPublication(sourceVersion) {
+  return check(await client.functions.invoke('publish-portfolio',{body:{mode:'publish',source_version:sourceVersion}}));
+}
