@@ -293,12 +293,16 @@ try {
   await page.getByRole('button', { name: 'Salvar e publicar', exact: true }).click();
   await page.getByText('Trabalho salvo para publicação. Confira abaixo quando a versão pública estiver atualizada.').waitFor();
   await page.locator('[data-publication-state="pending"]').waitFor();
+  assert.ok((await page.locator('[data-publication-message]').textContent()).includes('Não é necessário enviar as imagens novamente.'));
+  await page.getByText('Publicar sem esperar a sincronização',{exact:true}).click();
+  assert.equal(await page.getByRole('link',{name:'Abrir publicação manual no GitHub ↗',exact:true}).getAttribute('href'),'https://github.com/rafadorn/camylle-teske/actions/workflows/pages.yml');
   await publicPage.reload();
   await publicPage.locator('main[data-publication-ready="true"]').waitFor();
   assert.equal(await publicPage.getByRole('link',{name:'Ver projeto Novo projeto de teste',exact:true}).count(),0,'saving alone does not replace the delivered public version');
   await publishFixture();
-  await page.getByRole('button',{name:'Conferir publicação',exact:true}).click();
+  await page.getByRole('button',{name:'Atualizar status',exact:true}).click();
   await page.locator('[data-publication-state="current"]').waitFor();
+  assert.equal(await page.locator('[data-publication-help]').isVisible(),false);
   await publicPage.reload();
   await publicPage.getByRole('link', { name: 'Ver projeto Novo projeto de teste', exact: true }).waitFor();
   assert.equal(await publicPage.locator('.project').count(), 7);

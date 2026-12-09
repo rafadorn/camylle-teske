@@ -162,7 +162,16 @@ test('GitHub publication changes the archive pointer atomically and never forwar
   await saveCache(directory,options);
   const firstPointer=release.body;
   const probeFetch=(address,options)=>new URL(address).hostname==='fixture.supabase.co'?sourceFixture().fetcher(address,options):fetcher(address,options);
-  assert.equal(await publicationNeeded({eventName:'schedule',url,key,...options,fetcher:probeFetch}),false,'unchanged content skips deployment');
+  const unavailable=[];
+  assert.equal(await publicationNeeded({eventName:'schedule',url,key,...options,fetcher:probeFetch,onUnavailable:notice=>unavailable.push(notice)}),false,'unchanged content skips deployment');
+  assert.deepEqual(unavailable,[],'unchanged content is not reported as a source outage');
+  const unavailableSource=async(address,request)=>new URL(address).hostname==='fixture.supabase.co'?new Response('PRIVATE_RESPONSE_MUST_NOT_BE_LOGGED',{status:503}):fetcher(address,request);
+  assert.equal(await publicationNeeded({eventName:'schedule',url,key,...options,fetcher:unavailableSource,onUnavailable:notice=>unavailable.push(notice)}),false,'failed source preserves the live publication');
+  assert.deepEqual(unavailable,[{httpStatus:503}],'diagnostic exposes only the HTTP status, not response content or credentials');
+  const invalidSource=async(address,request)=>new URL(address).hostname==='fixture.supabase.co'?Response.json({private:'PRIVATE_RESPONSE_MUST_NOT_BE_LOGGED'}):fetcher(address,request);
+  assert.equal(await publicationNeeded({eventName:'schedule',url,key,...options,fetcher:invalidSource,onUnavailable:notice=>unavailable.push(notice)}),false,'invalid source cannot publish an empty or partial portfolio');
+  assert.deepEqual(unavailable,[{httpStatus:503},{httpStatus:undefined}]);
+  assert.equal(release.body,firstPointer,'source failures cannot change the public archive');
   assert.equal(await publicationNeeded({eventName:'push',url,key,...options,fetcher:()=>{throw new Error('must not fetch');}}),true,'source changes can deploy from a saved copy');
   assert.equal(await publicationNeeded({eventName:'schedule',url,key,...options,fetcher:(address,options)=>new URL(address).hostname==='fixture.supabase.co'?Promise.reject(new Error('paused')):fetcher(address,options)}),false,'paused backend does not replace the current site');
   await restoreCache(join(root,'restored'),options);

@@ -60,7 +60,7 @@ function pointer(release) {
   return value;
 }
 
-export async function publicationNeeded({ eventName, url, key, ...options }) {
+export async function publicationNeeded({ eventName, url, key, onUnavailable = () => {}, ...options }) {
   if (eventName !== 'schedule') return true;
   const api = github(options);
   const release = await api.request(`/releases/tags/${TAG}`, 'GET', null, true);
@@ -70,7 +70,13 @@ export async function publicationNeeded({ eventName, url, key, ...options }) {
   try {
     const source = await readPublishedSource({ url, key, fetcher: options.fetcher || fetch });
     return await publicationVersion(source) !== state.source_version;
-  } catch { return false; } // Keep the last publication when the source is down.
+  } catch (error) {
+    // Never log response bodies, request URLs or credentials. Unavailability is
+    // different from unchanged content, even though both preserve the live site.
+    const httpStatus = Number.isInteger(error.httpStatus) && error.httpStatus >= 100 && error.httpStatus <= 599 ? error.httpStatus : undefined;
+    onUnavailable({ httpStatus });
+    return false;
+  }
 }
 
 export async function restoreCache(directory, options) {
@@ -137,9 +143,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     if (command === 'probe') {
       const config = withProjectDefaults(process.env); validatePublicConfig(config);
-      const needed = await publicationNeeded({ eventName: process.env.GITHUB_EVENT_NAME, url: config.VITE_SUPABASE_URL, key: config.VITE_SUPABASE_PUBLISHABLE_KEY });
+      let unavailable = false;
+      const needed = await publicationNeeded({ eventName: process.env.GITHUB_EVENT_NAME, url: config.VITE_SUPABASE_URL, key: config.VITE_SUPABASE_PUBLISHABLE_KEY, onUnavailable: ({ httpStatus }) => {
+        unavailable = true;
+        console.warn(`::warning::Não foi possível ler os trabalhos publicados${httpStatus ? ' (HTTP ' + httpStatus + ')' : ''}. A versão atual do site foi preservada; confira a disponibilidade e a configuração pública do Supabase.`);
+      } });
       if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `publish=${needed}\n`);
-      console.log(needed ? 'A publication is needed.' : 'Public content unchanged or source unavailable; current site preserved.');
+      console.log(needed ? 'A publication is needed.' : unavailable ? 'Publication source unavailable; current site preserved.' : 'Public content unchanged; no deployment needed.');
     } else if (command === 'restore') {
       // A remote export can repair a missing cache. Refresh still fails closed
       // when neither a cache nor an authoritative source is available.

@@ -61,4 +61,5 @@ button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer;bo
 .publication-status{display:flex;align-items:center;justify-content:space-between;gap:24px;border:1px solid #ddd;padding:20px;margin:24px 0}
 .publication-status h2{font-size:16px;margin:0 0 8px}.publication-status p{font-size:14px;line-height:1.5;margin:0;color:#555}.publication-status button{flex:none}
 .publication-status[data-publication-state=pending]{border-color:#b39a66;background:#fffdf7}
+.publication-status details{margin-top:14px;font-size:14px;line-height:1.5}.publication-status summary{cursor:pointer;text-decoration:underline;text-underline-offset:4px}.publication-status details p{margin:10px 0}.publication-status details a{display:inline-block;padding:6px 0}
 @media(max-width:680px){.publication-status{align-items:stretch;flex-direction:column;gap:16px}}

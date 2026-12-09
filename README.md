@@ -1,6 +1,6 @@
 # Camylle Teske — portfólio e painel
 
-Layout aprovado: capa com Camylle Teske em Bogue-Light, Sobre e Projetos em páginas separadas, grade assimétrica e capas estáticas. Apenas o fundo do menu acompanha o mouse e o foco do teclado. Os trabalhos continuam sendo publicados pelo painel, sem recompilar o site. As fontes e imagens são servidas pelo próprio site; DM Sans cobre os caracteres ausentes dos subconjuntos do PDF.
+Layout aprovado: capa com Camylle Teske em Bogue-Light, Sobre e Projetos em páginas separadas, grade assimétrica e capas estáticas. Apenas o fundo do menu acompanha o mouse e o foco do teclado. Os trabalhos são salvos pelo painel e chegam ao site quando a publicação estática termina. As fontes e imagens são servidas pelo próprio site; DM Sans cobre os caracteres ausentes dos subconjuntos do PDF.
 
 O título “Vamos conversar?” usa exclusivamente `public/fonts/camy-lettering.woff`, uma recriação visual aproximada aprovada em 11/11/2026. É uma fonte parcial feita a partir de lettering gerado com os prints como referência, com V maiúsculo e interrogação interpretados. Não é a Bogue original e não contém os binários do pacote DEMO. Sua cobertura se limita a espaço, `?`, `V`, `a`, `c`, `e`, `m`, `n`, `o`, `r`, `s` e `v`; não usar em outros textos sem conferir os caracteres.
 
@@ -14,7 +14,9 @@ A cópia fica como um arquivo público na release `portfolio-published`, com ver
 
 Cada push em `main` ou execução manual de **Actions → Publicar portfólio → Run workflow** tenta atualizar a publicação. A sincronização automática a cada 15 minutos foi autorizada em 16/11/2026, separadamente da rotina de saúde. Ela consulta somente os trabalhos publicados e encerra sem baixar imagens ou reconstruir o site se não houver mudança ou o banco estiver indisponível. Os horários do GitHub Actions podem atrasar; em repositórios públicos, rotinas podem ser desativadas após 60 dias sem atividade e precisam ser reativadas pelo proprietário. A execução manual continua disponível.
 
-O painel distingue trabalhos salvos de alterações já entregues no site. **Salvar como rascunho**, excluir, reordenar e mudar imagens passam a valer no site ao concluir a próxima publicação completa.
+O painel distingue trabalhos salvos de alterações já entregues no site. O intervalo configurado de 15 minutos não é um prazo de entrega: atrasos do GitHub podem ser de horas. **Atualizar status** apenas compara o conteúdo salvo com a versão entregue; não inicia a publicação. Enquanto há mudanças pendentes, **Publicar sem esperar a sincronização** explica como uma conta autorizada pode executar **Run workflow** na branch `main`. Não é necessário reenviar as imagens. **Salvar como rascunho**, excluir, reordenar e mudar imagens passam a valer no site ao concluir a próxima publicação completa.
+
+O passo de conferência registra um aviso quando não consegue ler a fonte, incluindo apenas o código HTTP se disponível. Esse caso é diferente de conteúdo inalterado e preserva a publicação atual; corpos de resposta, URLs assinadas e credenciais não entram no diagnóstico.
 
 Se o Supabase estiver pausado ou a exportação falhar, a última cópia íntegra continua sendo publicada, inclusive em mudanças de código. Sem cópia válida, o pipeline falha e preserva o site anterior. Login, edição e estatísticas ainda dependem do Supabase. A cópia pública não é um backup dos rascunhos, contas ou originais privados.
 
