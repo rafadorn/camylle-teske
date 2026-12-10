@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicDirectory, limitedBytes, verifyDirectory, readPublishedSource, MAX_SNAPSHOT_BYTES, MAX_JSON_BYTES } from './published-content.mjs';
 import { MAX_IMAGE_SIZE } from '../src/project.js';
+import { MAX_PDF_SIZE } from '../src/documents.js';
 import { publicationVersion } from '../src/publication.js';
 import { withProjectDefaults, validatePublicConfig } from './public-config.mjs';
 
@@ -17,15 +18,15 @@ const assetPattern = /^snapshot-[a-f0-9]{64}-[0-9]+\.tar\.gz$/;
 
 export function archiveEntries(archive) {
   const names = execFileSync('tar', ['-tzf', archive, '--quoting-style=literal'], { encoding: 'utf8', timeout:60000, maxBuffer: 4 * 1024 * 1024 }).trim().split('\n');
-  const allowed = name => ['portfolio.json','status.json','media/'].includes(name) || /^media\/[a-f0-9]{64}\.(jpg|png|webp)$/.test(name);
-  if (names.length > 8103 || new Set(names).size !== names.length || names.some(name => !allowed(name)) || !names.includes('portfolio.json') || !names.includes('status.json')) throw new Error('Arquivo de publicação inválido.');
+  const allowed = name => ['portfolio.json','status.json','media/','documents/'].includes(name) || /^media\/[a-f0-9]{64}\.(jpg|png|webp)$/.test(name) || /^documents\/[a-f0-9]{64}\.pdf$/.test(name);
+  if (names.length > 9104 || new Set(names).size !== names.length || names.some(name => !allowed(name)) || !names.includes('portfolio.json') || !names.includes('status.json')) throw new Error('Arquivo de publicação inválido.');
   const details = execFileSync('tar', ['-tvzf', archive, '--quoting-style=literal', '--numeric-owner'], { encoding: 'utf8', timeout:60000, maxBuffer: 4 * 1024 * 1024 }).trim().split('\n');
   if (details.some(line => !['-','d'].includes(line[0]))) throw new Error('Links e arquivos especiais não são permitidos na publicação.');
   let bytes = 0;
   details.forEach((line,index) => {
     const size = Number(line.trim().split(/\s+/)[2]);
     bytes += size;
-    if (!Number.isSafeInteger(size) || size < 0 || size > (names[index].endsWith('.json') ? MAX_JSON_BYTES : MAX_IMAGE_SIZE) || bytes > MAX_SNAPSHOT_BYTES) throw new Error('Arquivo de publicação acima do limite.');
+    if (!Number.isSafeInteger(size) || size < 0 || size > (names[index].endsWith('.json') ? MAX_JSON_BYTES : names[index].endsWith('.pdf') ? MAX_PDF_SIZE : MAX_IMAGE_SIZE) || bytes > MAX_SNAPSHOT_BYTES) throw new Error('Arquivo de publicação acima do limite.');
   });
   return names;
 }
@@ -113,7 +114,9 @@ export async function saveCache(directory, options) {
   const workspace = await mkdtemp(join(tmpdir(), 'camy-published-archive-'));
   try {
     const archive = join(workspace, 'snapshot.tar.gz');
-    execFileSync('tar', ['-czf', archive, '-C', directory, 'portfolio.json', 'status.json', 'media']);
+    const files = ['portfolio.json', 'status.json', 'media'];
+    try { await stat(join(directory, 'documents')); files.push('documents'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    execFileSync('tar', ['-czf', archive, '-C', directory, ...files]);
     archiveEntries(archive);
     if ((await stat(archive)).size > MAX_SNAPSHOT_BYTES) throw new Error('Cópia publicada acima do limite.');
     const bytes = await readFile(archive);

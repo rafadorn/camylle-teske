@@ -1,6 +1,8 @@
 import { validateLayout, cardLayout } from './layout.js';
+import { documentsForSave, projectDocuments, validateDocuments } from './documents.js';
 export const BUCKET = 'portfolio';
 export const MAX_IMAGE_SIZE = 8 * 1024 * 1024;
+export const MAX_IMAGE_INPUT_SIZE = 50 * 1024 * 1024;
 export const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 export function slugify(text) {
@@ -14,6 +16,7 @@ export function escapeHTML(text = '') {
 
 export function validateProject(project) {
   validateLayout(project);
+  validateDocuments(projectDocuments(project));
   if (!project.title?.trim()) throw new Error('Escreva o título do trabalho.');
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(project.slug || '')) throw new Error('Use letras, números e hífens no endereço do trabalho.');
   if (project.title.length > 160 || project.category.length > 160 || project.description.length > 12000) throw new Error('O texto ultrapassa o limite do campo.');
@@ -34,6 +37,11 @@ export function validateImage(file) {
   if (file.size > MAX_IMAGE_SIZE) throw new Error(`${file.name}: a imagem deve ter até 8 MB.`);
 }
 
+export function validateImageInput(file) {
+  if (!IMAGE_TYPES.has(file.type)) throw new Error(`${file.name}: use uma imagem JPG, PNG ou WebP.`);
+  if (!file.size || file.size > MAX_IMAGE_INPUT_SIZE) throw new Error(`${file.name}: a imagem de origem pode ter até 50 MB.`);
+}
+
 export function recordForSave(project) {
   return {
     id: project.id, title: project.title.trim(), slug: project.slug,
@@ -42,6 +50,7 @@ export function recordForSave(project) {
     cover_path: project.cover_path || null,
     card_layout: cardLayout(project),
     media: project.media.map(({ path, alt, width, align }) => ({ path, alt: alt || '', ...(width !== undefined ? { width } : {}), ...(align !== undefined ? { align } : {}) })),
+    documents: documentsForSave(project),
   };
 }
 

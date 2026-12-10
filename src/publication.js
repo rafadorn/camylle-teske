@@ -1,4 +1,5 @@
 import { recordForSave, validateProject } from './project.js';
+import { projectDocuments, publicDocumentPath } from './documents.js';
 
 export const SNAPSHOT_SCHEMA = 1;
 export const SNAPSHOT_FILE = 'published/portfolio.json';
@@ -26,7 +27,9 @@ export function publishedRecords(projects) {
       if (typeof media.path !== 'string' || media.path.length > 512 || !/^[a-zA-Z0-9_./-]+$/.test(media.path) || media.path.startsWith('/') || media.path.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('Caminho de imagem inválido.');
       text(media.alt || '', 600);
     }
-    const { id, ...record } = recordForSave(project);
+    const { id, documents, ...record } = recordForSave(project);
+    // Empty attachments preserve the fingerprint of existing publications.
+    if (documents.length) record.documents = documents;
     validateProject(record);
     return record;
   });
@@ -50,6 +53,7 @@ export async function makeSnapshot(projects, paths, publishedAt = new Date().toI
       // Identity is separate from the content hash: repeating the same image
       // must not collapse two deliberately positioned gallery entries.
       media: project.media.map((media, index) => ({ ...media, path: project.slug + '/' + index, local: paths.get(media.path) })),
+      ...(projectDocuments(project).length ? { documents: project.documents.map((document, index) => ({ ...document, path: `${project.slug}/document-${index}.pdf`, local: paths.get(document.path) })) } : {}),
     })),
   };
   return validateSnapshot(snapshot);
@@ -74,12 +78,16 @@ export function validateSnapshot(snapshot) {
   if (!Array.isArray(snapshot.projects)) throw new Error('Publicação incompleta.');
   snapshotStatus(snapshot);
   for (const project of snapshot.projects) {
-    onlyKeys(project, ['id','slug','title','category','description','position','status','cover_layout','cover_path','card_layout','media','public_path']);
+    onlyKeys(project, ['id','slug','title','category','description','position','status','cover_layout','cover_path','card_layout','media','documents','public_path']);
     if (project.public_path !== `projetos/${project.slug}/`) throw new Error('Endereço estático inválido.');
     if (project.status !== 'published' || project.id !== project.slug || !Array.isArray(project.media)) throw new Error('Conteúdo não publicado no arquivo público.');
     for (const [index, media] of project.media.entries()) {
       onlyKeys(media, ['path','local','alt','width','align']);
       if (typeof media.local !== 'string' || typeof media.alt !== 'string' || !publicImagePath.test(media.local) || media.path !== project.slug + '/' + index) throw new Error('Imagem fora da publicação local.');
+    }
+    for (const [index, document] of projectDocuments(project).entries()) {
+      onlyKeys(document, ['path','name','size','local']);
+      if (typeof document.local !== 'string' || !publicDocumentPath.test(document.local) || document.path !== `${project.slug}/document-${index}.pdf`) throw new Error('PDF fora da publicação local.');
     }
   }
   publishedRecords(snapshot.projects);

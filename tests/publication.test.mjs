@@ -7,7 +7,8 @@ import { execFileSync } from 'node:child_process';
 import { publishedRecords, publicationVersion, validateSnapshot } from '../src/publication.js';
 import { exportPublished, refreshPublished, verifyDirectory, limitedBytes, atomicDirectory, MAX_JSON_BYTES } from '../scripts/published-content.mjs';
 import { unpackSnapshot, archiveEntries, saveCache, restoreCache, cleanCache, publicationNeeded } from '../scripts/published-cache.mjs';
-import { fixtureProjects, fixtureAssets, writeFixture } from './publication-fixture.mjs';
+import { fixtureProjects, fixtureAssets, fixtureDocuments, writeFixture } from './publication-fixture.mjs';
+import { pdfFixture } from './pdf-fixture.mjs';
 
 const url = 'https://fixture.supabase.co', key = 'sb_publishable_fixture';
 const draft = { ...structuredClone(fixtureProjects[0]), slug: 'private-draft', status: 'draft', description: 'DRAFT_MUST_NOT_APPEAR' };
@@ -23,9 +24,14 @@ function sourceFixture({ projects = fixtureProjects, transformSign = x => x, aft
       assert.ok(!target.searchParams.get('select').includes('*'));
       return Response.json(typeof projects === 'function' ? projects() : projects);
     }
-    if (target.pathname === '/storage/v1/object/sign/portfolio') {
+    if (['/storage/v1/object/sign/portfolio','/storage/v1/object/sign/portfolio-documents'].includes(target.pathname)) {
       const paths = JSON.parse(options.body).paths;
-      return Response.json(transformSign(paths.map(path => ({ path, signedURL: '/object/sign/portfolio/' + path + '?token=SIGNED_TOKEN_NEVER_EXPORT' }))));
+      const bucket=target.pathname.split('/').at(-1);
+      return Response.json(transformSign(paths.map(path => ({ path, signedURL: '/object/sign/'+bucket+'/' + path + '?token=SIGNED_TOKEN_NEVER_EXPORT' }))));
+    }
+    if(target.pathname.startsWith('/storage/v1/object/sign/portfolio-documents/')) {
+      assert.equal(options.headers,undefined,'no credentials forwarded with PDF downloads');
+      return new Response(fixtureDocuments.get(target.pathname.replace('/storage/v1/object/sign/portfolio-documents/','')));
     }
     const path = target.pathname.replace('/storage/v1/object/sign/portfolio/', '');
     assert.equal(options.headers, undefined, 'no API credentials forwarded with image downloads');
@@ -79,6 +85,31 @@ test('an unavailable source or partial download preserves the previous publicati
   assert.equal((await refreshPublished({ url, key, directory, fetcher: failImage })).backendAvailable, false);
   assert.deepEqual(await readFile(join(directory,'portfolio.json')), before);
   await assert.rejects(() => refreshPublished({ url, key, directory: join(root,'missing'), fetcher: async () => { throw new Error('offline'); } }));
+});
+
+test('PDF exports validate exact bytes, preserve the previous site on failure and survive verified archive restores',async t=>{
+  const root=await temp(t),directory=join(root,'published');await writeFixture(root);
+  const before=await readFile(join(directory,'portfolio.json'));
+  const projects=structuredClone(fixtureProjects),path=projects[0].id+'/book.pdf',bytes=pdfFixture({padding:9*1024*1024});
+  projects[0].documents=[{path,name:'Livro completo.pdf',size:bytes.length}];fixtureDocuments.set(path,bytes);
+  const fixture=sourceFixture({projects});
+  for(const invalid of [Buffer.from('<html>invalid PDF</html>'),Buffer.concat([bytes,Buffer.from('extra')])]) {
+    fixtureDocuments.set(path,invalid);
+    assert.equal((await refreshPublished({url,key,directory,fetcher:fixture.fetcher})).backendAvailable,false);
+    assert.deepEqual(await readFile(join(directory,'portfolio.json')),before);
+  }
+  fixtureDocuments.set(path,bytes);
+  const {snapshot}=await exportPublished({url,key,directory,fetcher:fixture.fetcher});
+  const document=snapshot.projects[0].documents[0];
+  assert.equal(document.size,bytes.length);assert.deepEqual(await readFile(join(root,document.local)),bytes);
+  assert.equal(JSON.stringify(snapshot).includes('SIGNED_TOKEN'),false);
+  const archive=join(root,'pdf.tar.gz');execFileSync('tar',['-czf',archive,'-C',directory,'portfolio.json','status.json','media','documents']);
+  await unpackSnapshot(archive,join(root,'restored-pdf'));
+  assert.equal((await verifyDirectory(join(root,'restored-pdf'))).projects[0].documents[0].size,bytes.length);
+  await writeFile(join(root,document.local),pdfFixture());await assert.rejects(()=>verifyDirectory(directory));
+  await writeFile(join(root,document.local),bytes);
+  const bad=structuredClone(snapshot);bad.projects[0].documents[0].size++;await writeFile(join(directory,'portfolio.json'),JSON.stringify(bad));
+  await assert.rejects(()=>verifyDirectory(directory));fixtureDocuments.delete(path);
 });
 
 test('a withdrawal during export cannot publish stale content, and an authoritative empty list clears all work', async t => {

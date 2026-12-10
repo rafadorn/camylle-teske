@@ -1,5 +1,6 @@
 import { coverMedia, escapeHTML as e } from './project.js';
 import { cardLayout, imageWidth, imageAlign, hasImageLayout } from './layout.js';
+import { projectDocuments, publicDocumentPath, downloadName, fileSize } from './documents.js';
 
 export function projectURL(project, base = '/') {
   if (project.public_path === `projetos/${project.slug}/`) return base + project.public_path;
@@ -43,6 +44,8 @@ export function projectGallery(project, base = '/') {
 export function detail(project, projects = [], base = '/') {
   const index = projects.findIndex(p => p.id === project.id);
   const next = projects.length > 1 ? projects[(index + 1) % projects.length] : null;
-  const gallery = projectGallery(project, base);
+  const files = projectDocuments(project).filter(document => publicDocumentPath.test(document.local || ''));
+  const downloads = files.length ? `<section class="project-documents" aria-label="Arquivos do projeto"><h2 class="tiny-label">Arquivos do projeto</h2>${files.map(document => `<a href="${e(base + document.local)}" download="${e(downloadName(document.name))}"><span>${e(document.name)}<small>PDF · ${e(fileSize(document.size))}</small></span><span>Baixar PDF <span aria-hidden="true">↓</span></span></a>`).join('')}</section>` : '';
+  const gallery = projectGallery(project, base) + downloads;
   return `<article class="project-detail project-view"><div class="page-kicker"><a class="project-return" href="${base}projetos/">← Todos os trabalhos</a>${index >= 0 ? `<span>${String(index + 1).padStart(2, '0')} / ${String(projects.length).padStart(2, '0')}</span>` : ''}</div><div class="project-info project-heading"><h1>${e(project.title)}</h1><div class="project-summary"><p class="tiny-label">${e(project.category)}</p><p class="description">${e(project.description)}</p></div></div>${gallery}${next ? `<a class="project-next" href="${e(projectURL(next, base))}"><div><span class="tiny-label">Próximo trabalho</span><strong>${e(next.title)}</strong></div><span aria-hidden="true">↗</span></a>` : ''}</article>`;
 }

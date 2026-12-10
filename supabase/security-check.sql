@@ -39,7 +39,7 @@ table_shape as (
       '|' order by a.attnum)) from pg_catalog.pg_attribute a
       where a.attrelid = t.oid and a.attnum > 0 and not a.attisdropped) = e.columns_hash as columns_match
   from target_tables t join (values
-    ('public.projects', '1a569789615c3f4d3fa904b66ce3a39d', '5bf08abc92c96e0539b19f81a748a7ed'),
+    ('public.projects', '4590c0de23ad330054f938a8d048aba5', '39374fdd766df7de04c38eb9097ab222'),
     ('private.portfolio_admins', '9eae5959f25b189d3fb724b429503c37', '73c0aa9a292638f2933fc44927fd0f35')
   ) e(name, constraints_hash, columns_hash) on e.name = t.name
 ),
@@ -58,7 +58,15 @@ expected_policies(table_name, policy_name, command, roles, using_hash, check_has
     ('storage.objects', 'Admins update portfolio images', 'w', array['authenticated'],
       '08715fa1bb44e3f4365da53277de211d', 'e1d3847debb88f9ff69d826d20b719fa'),
     ('storage.objects', 'Admins delete portfolio images', 'd', array['authenticated'],
-      '08715fa1bb44e3f4365da53277de211d', null)
+      '08715fa1bb44e3f4365da53277de211d', null),
+    ('storage.objects', 'Read published portfolio PDFs', 'r', array['anon', 'authenticated'],
+      '96cac33625b9c5b5524a466363feb394', null),
+    ('storage.objects', 'Admins upload portfolio PDFs', 'a', array['authenticated'], null,
+      'a45fddb5b49622d079d1ef0444751939'),
+    ('storage.objects', 'Admins update portfolio PDFs', 'w', array['authenticated'],
+      '375ef6b18319fef46df3751d15d828da', 'a45fddb5b49622d079d1ef0444751939'),
+    ('storage.objects', 'Admins delete portfolio PDFs', 'd', array['authenticated'],
+      '375ef6b18319fef46df3751d15d828da', null)
 ),
 actual_policies as (
   select t.name as table_name, p.polname::text as policy_name, p.polcmd::text as command,
@@ -88,6 +96,7 @@ expected_functions(signature, definer, volatility, public_execute, anon_execute,
     ('private.is_portfolio_admin()', true, 's', false, true, true, '6a03437f59a0c795bd9e9ba01abf18c1'),
     ('public.portfolio_access()', false, 's', false, false, true, 'e8e91343a489d07fbaf28a965b96b075'),
     ('public.valid_portfolio_media(uuid,jsonb)', false, 'i', true, true, true, '3952fcc0b892c1df417711aad52c2316'),
+    ('public.valid_portfolio_documents(uuid,jsonb)', false, 'i', false, true, true, '51fc3092bb82746caa9b989461b3a05e'),
     ('private.touch_project()', false, 'v', true, true, true, 'abc24736eedbd3caddc31fa9ffa658a6'),
     ('public.reorder_projects(uuid[])', false, 'v', false, false, true, '2aeb9872d460201d8d03c224375126a8'),
     ('private.portfolio_publication_control(text,text,uuid)', true, 'v', false, false, true, '502f434d5809d46b71fc8ab9b3c0148a'),
@@ -184,6 +193,12 @@ report as (
       then 'OK' else 'DIVERGENTE' end,
     jsonb_build_object('publico', b.public, 'limite_bytes', b.file_size_limit, 'tipos', b.allowed_mime_types)
   from (values ('portfolio')) expected(id) left join storage.buckets b on b.id = expected.id
+  union all
+  select 'bucket', 'portfolio-documents',
+    case when b.id is null then 'AUSENTE' when b.public = false and b.file_size_limit = 41943040
+      and b.allowed_mime_types = array['application/pdf'] then 'OK' else 'DIVERGENTE' end,
+    jsonb_build_object('publico', b.public, 'limite_bytes', b.file_size_limit, 'tipos', b.allowed_mime_types)
+  from (values ('portfolio-documents')) expected(id) left join storage.buckets b on b.id = expected.id
   union all
   select 'policy', table_name || ' / ' || regexp_replace(policy_name,
       '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}', '[ID oculto]', 'g'),

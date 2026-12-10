@@ -144,6 +144,39 @@ test('visual layout writes remain admin-only, validate metadata and reject stale
   assert.equal((await db.query("select count(*)::int as n from public.projects where card_layout <> 'auto'")).rows[0].n, 0);
 });
 
+test('PDF storage exposes only published referenced attachments; client writes require the admin allowlist and bounded project metadata',async()=>{
+  await db.exec('begin');
+  async function invalid(query,params) {
+    await db.exec('savepoint pdf_invalid');
+    try { await assert.rejects(db.query(query,params)); }
+    finally { await db.exec('rollback to savepoint pdf_invalid; release savepoint pdf_invalid'); }
+  }
+  try {
+    const attachment=id=>({path:id+'/book.pdf',name:'Apresentação.pdf',size:500});
+    await asRole('authenticated',admin,async()=>{
+      for(const id of [published,draft]) {
+        await db.query('update public.projects set documents=$1 where id=$2',[JSON.stringify([attachment(id)]),id]);
+        await db.query('insert into storage.objects(bucket_id,name) values ($1,$2)',['portfolio-documents',id+'/book.pdf']);
+      }
+      await db.query('insert into storage.objects(bucket_id,name) values ($1,$2)',['portfolio-documents',published+'/unused.pdf']);
+      for(const doc of [{...attachment(draft),path:published+'/cross-project.pdf'},{...attachment(draft),size:41943041},{...attachment(draft),size:9.5},{...attachment(draft),size:'500'},{...attachment(draft),name:' '},{...attachment(draft),token:'secret'}])await invalid('update public.projects set documents=$1 where id=$2',[JSON.stringify([doc]),draft]);
+      await invalid('update public.projects set documents=$1 where id=$2',[JSON.stringify(Array(6).fill(attachment(draft))),draft]);
+      await invalid('update public.projects set documents=$1 where id=$2',[JSON.stringify(Array(2).fill(attachment(draft))),draft]);
+      for(const name of [draft+'/../escape.pdf',draft+'/bad.html'])await invalid('insert into storage.objects(bucket_id,name) values ($1,$2)',['portfolio-documents',name]);
+    });
+    for(const [role,id] of [['anon',null],['authenticated',outsider]])await asRole(role,id,async()=>{
+      assert.deepEqual((await db.query("select name from storage.objects where bucket_id='portfolio-documents'")).rows,[{name:published+'/book.pdf'}]);
+      await invalid('insert into storage.objects(bucket_id,name) values ($1,$2)',['portfolio-documents',draft+'/hacked.pdf']);
+      await db.exec("delete from storage.objects where bucket_id='portfolio-documents'");
+    });
+    await asRole('authenticated',admin,async()=>{
+      assert.equal((await db.query("select count(*)::int n from storage.objects where bucket_id='portfolio-documents'")).rows[0].n,3);
+      await db.query("update public.projects set status='draft' where id=$1",[published]);
+    });
+    await asRole('anon',null,async()=>assert.equal((await db.query("select count(*)::int n from storage.objects where bucket_id='portfolio-documents'")).rows[0].n,0));
+  }finally{await db.exec('rollback');}
+});
+
 async function runSecurityAudit() {
   const results = await db.exec(auditSql);
   const report = results.find(result => result.fields?.some(field => field.name === 'verificacao'));

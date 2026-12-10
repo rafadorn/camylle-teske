@@ -8,3 +8,4 @@ test-results/
 supabase/.temp/
 supabase/.branches/
 public/published/
+public/pdfjs/

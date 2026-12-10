@@ -1,6 +1,7 @@
 // Deployment smoke check: GET only, without executing analytics or accessing accounts.
 import assert from 'node:assert/strict';
 import { validateSnapshot } from '../src/publication.js';
+import { projectDocuments } from '../src/documents.js';
 
 const site = new URL(process.env.PORTFOLIO_URL || 'https://camylle-teske.com.br/');
 assert.equal(site.protocol, 'https:');
@@ -41,6 +42,7 @@ assert.ok(stylePaths.length, 'production stylesheet');
 const css = (await Promise.all(stylePaths.map(async path => (await read(path)).text()))).join('\n');
 assert.ok(css.includes('Bogue Light PDF') && css.includes('wordmark'), 'cover typography');
 assert.ok(css.includes('Camy Lettering'), 'approved contact typography');
+assert.ok(css.includes('project-documents'), 'PDF downloads included in the deployed stylesheet');
 for (const font of ['fonts/bogue-light-pdf.woff', 'fonts/acid-grotesk-light-pdf.woff', 'fonts/camy-lettering.woff']) {
   const response = await read(font);
   assert.ok(!response.headers.get('content-type')?.includes('text/html'));
@@ -56,4 +58,10 @@ for (let i = 0; i < images.length; i += 6) {
     assert.ok(response.ok && response.headers.get('content-type')?.startsWith('image/'), 'local published image available');
   }));
 }
-console.log(`Public snapshot OK: ${publication.projects.length} projects, ${images.length} local images. Supabase not required to view the portfolio.`);
+const documents=[...new Map(publication.projects.flatMap(project=>projectDocuments(project).map(document=>[document.local,document]))).values()];
+for(const document of documents) {
+  const response=await fetch(new URL(document.local,site),{method:'HEAD',cache:'no-store',signal:AbortSignal.timeout(15000)});
+  assert.ok(response.ok&&response.headers.get('content-type')?.startsWith('application/pdf'),'local PDF available');
+  if(response.headers.has('content-length')&&!response.headers.has('content-encoding'))assert.equal(Number(response.headers.get('content-length')),document.size,'complete PDF download');
+}
+console.log(`Public snapshot OK: ${publication.projects.length} projects, ${images.length} local images, ${documents.length} PDFs. Supabase not required to view the portfolio.`);

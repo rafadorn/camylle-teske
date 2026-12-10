@@ -2,13 +2,17 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { spawn, spawnSync } from 'node:child_process';
-import { readFile, mkdir, mkdtemp, rm, cp, readdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, mkdtemp, rm, cp, readdir } from 'node:fs/promises';
 import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, extname } from 'node:path';
 import { brazilDay } from '../src/analytics-path.js';
 import { fixtureSnapshot, writeFixture } from './publication-fixture.mjs';
 import { snapshotStatus } from '../src/publication.js';
+import { fixtureDocuments } from './publication-fixture.mjs';
+import { pdfFixture } from './pdf-fixture.mjs';
+import { createHash } from 'node:crypto';
+import { storageOrigin } from '../src/upload-config.js';
 
 const origin = 'http://127.0.0.1:4179';
 const api = 'https://camylle-test.supabase.co';
@@ -28,7 +32,14 @@ await cp(new URL('../public/', import.meta.url), fixturePublic, { recursive: tru
 await rm(join(fixturePublic,'published'),{recursive:true,force:true});
 await writeFixture(fixturePublic);
 let publication = await fixtureSnapshot(projects);
-const publishFixture = async () => { publication = await fixtureSnapshot(projects); };
+const publishFixture = async () => {
+  publication = await fixtureSnapshot(projects);
+  await mkdir(join(fixtureBuild,'published/documents'),{recursive:true});
+  for(const project of projects.filter(project=>project.status==='published'))for(const document of project.documents||[]) {
+    const bytes=fixtureDocuments.get(document.path);
+    await writeFile(join(fixtureBuild,'published/documents',createHash('sha256').update(bytes).digest('hex')+'.pdf'),bytes);
+  }
+};
 const publicRoutes = async context => {
   await context.route(origin + base + 'published/portfolio.json', route => route.fulfill({ contentType:'application/json',body:JSON.stringify(publication) }));
   await context.route(origin + base + 'published/status.json**', route => route.fulfill({ contentType:'application/json',body:JSON.stringify(snapshotStatus(publication)) }));
@@ -60,6 +71,7 @@ try {
   let serverOutput = ''; server.stdout.on('data', data => serverOutput += data); server.stderr.on('data', data => serverOutput += data);
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium', headless: true, args: ['--no-sandbox'] });
   for (let i = 0; i < 80; i++) {
+    if(server.exitCode !== null)throw new Error(serverOutput);
     try { const response = await fetch(origin + base); if (response.ok) break; } catch { /* Ainda iniciando. */ }
     await new Promise(resolve => setTimeout(resolve, 100));
   }
@@ -67,6 +79,7 @@ try {
   let allowAdmin = true, recoverFails = false, passwordUpdateFails = false;
   let publicationDispatch = { configured:false, state:'setup_required' }, publicationRequests = 0, publicationFails = false;
   let passwordUpdates = 0;
+  const tusUploads=new Map();let tusChunks=0,tusRetry=true;
   const tokenPart = value => Buffer.from(JSON.stringify(value)).toString('base64url');
   const user = { id: '11111111-1111-4111-8111-111111111111', aud: 'authenticated', role: 'authenticated', email: 'camy@example.test', app_metadata: {}, user_metadata: {} };
   const token = `${tokenPart({ alg: 'HS256', typ: 'JWT' })}.${tokenPart({ sub: user.id, role: 'authenticated', exp: Math.floor(Date.now() / 1000) + 3600 })}.test-only`;
@@ -134,10 +147,39 @@ try {
       return route.fulfill({ status: 200, contentType: path.endsWith('.png') ? 'image/png' : 'image/jpeg', body: bytes });
     }
     if (url.pathname.startsWith('/storage/v1/object/portfolio/') && request.method() === 'POST') return json({ Key: url.pathname.replace('/storage/v1/object/', '') });
+    if (url.pathname.startsWith('/storage/v1/object/portfolio-documents/') && request.method() === 'POST') {
+      const buffer=request.postDataBuffer(),start=buffer.indexOf('%PDF-'),end=buffer.lastIndexOf('%%EOF');
+      fixtureDocuments.set(decodeURIComponent(url.pathname.replace('/storage/v1/object/portfolio-documents/','')),buffer.subarray(start,end+6));
+      return json({Key:url.pathname.replace('/storage/v1/object/','')});
+    }
     if (url.pathname === '/storage/v1/object/portfolio' && request.method() === 'DELETE') return json([]);
+    if (url.pathname === '/storage/v1/object/portfolio-documents' && request.method() === 'DELETE') return json([]);
     throw new Error(`Unhandled request: ${request.method()} ${url.pathname}`);
   }
   await context.route(api + '/**', fixture);
+  await context.route(storageOrigin(api)+'/**',async route=>{
+    const request=route.request(),url=new URL(request.url()),headers=request.headers();
+    if(request.method()==='OPTIONS')return route.fulfill({status:200,headers:{'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'*'}});
+    assert.equal(headers.authorization,'Bearer '+token);assert.equal(headers.apikey,'sb_publishable_test_only');
+    const responseHeaders={'tus-resumable':'1.0.0','access-control-expose-headers':'Location,Upload-Offset,Upload-Length,Tus-Resumable'};
+    if(request.method()==='POST') {
+      const metadata=Object.fromEntries(headers['upload-metadata'].split(',').map(item=>{const [key,value]=item.trim().split(' ');return [key,Buffer.from(value||'','base64').toString()];}));
+      assert.equal(metadata.bucketName,'portfolio-documents');assert.equal(metadata.contentType,'application/pdf');
+      const id=String(tusUploads.size+1),bytes=request.postDataBuffer()||Buffer.alloc(0);
+      tusUploads.set(id,{metadata,bytes,total:Number(headers['upload-length'])});
+      return route.fulfill({status:201,headers:{...responseHeaders,location:storageOrigin(api)+'/storage/v1/upload/resumable/'+id,'upload-offset':String(bytes.length)}});
+    }
+    const stored=tusUploads.get(url.pathname.split('/').at(-1));assert.ok(stored);
+    if(request.method()==='HEAD')return route.fulfill({status:200,headers:{...responseHeaders,'upload-offset':String(stored.bytes.length),'upload-length':String(stored.total)}});
+    if(request.method()==='PATCH') {
+      tusChunks++;if(tusRetry){tusRetry=false;return route.fulfill({status:500});}
+      const bytes=request.postDataBuffer();assert.ok(bytes.length<=6*1024*1024);assert.equal(Number(headers['upload-offset']),stored.bytes.length);
+      stored.bytes=Buffer.concat([stored.bytes,bytes]);
+      if(stored.bytes.length===stored.total)fixtureDocuments.set(stored.metadata.objectName,stored.bytes);
+      return route.fulfill({status:204,headers:{...responseHeaders,'upload-offset':String(stored.bytes.length)}});
+    }
+    throw new Error('Unexpected TUS method');
+  });
   await publicRoutes(context);
   const page = await context.newPage();
   const errors = []; page.on('pageerror', error => errors.push(error.message));
@@ -234,6 +276,66 @@ try {
   assert.equal(await page.locator('.row-info h2').first().textContent(), 'Leão Ice Bubble Tea');
   await mkdir(new URL('../test-results/', import.meta.url), { recursive: true });
   await page.screenshot({ path: 'test-results/admin-desktop.png', fullPage: true });
+  // Import a real PDF in both forms and upload a larger source image. These
+  // temporary fixture works never reach the real portfolio or database.
+  await page.getByRole('button',{name:'Novo trabalho',exact:true}).click();
+  await page.getByLabel('Título',{exact:true}).fill('Teste de PDF');
+  await page.getByLabel('Categoria',{exact:true}).fill('Editorial');
+  await page.getByLabel('Sobre o trabalho',{exact:true}).fill('Importação e download de PDF.');
+  await page.locator('#upload').setInputFiles({name:'imagem-grande.png',mimeType:'image/png',buffer:Buffer.concat([upload,Buffer.alloc(9*1024*1024)])});
+  await page.getByText('Imagens adicionadas. Salve o trabalho para enviar.',{exact:true}).waitFor();
+  assert.equal(await page.getByText('1 / 40',{exact:true}).count(),1);
+  await page.locator('#pdf-upload').setInputFiles({name:'invalido.pdf',mimeType:'application/pdf',buffer:Buffer.from('<html>not a PDF</html>')});
+  await page.getByRole('alert').filter({hasText:'Esse arquivo não é um PDF válido.'}).waitFor();
+  assert.equal(await page.locator('.document-item').count(),0);
+  const pdf=pdfFixture({padding:7*1024*1024});
+  await page.locator('#pdf-upload').setInputFiles({name:'livro-completo.pdf',mimeType:'application/pdf',buffer:pdf});
+  await page.getByText('PDF preparado. Salve o trabalho para enviar.',{exact:true}).waitFor({timeout:60000});
+  assert.equal(await page.getByText('3 / 40',{exact:true}).count(),1);assert.equal(await page.locator('.document-item').count(),1);
+  const pdfImage=page.locator('#media-list img[alt^="Página 1"]').first();
+  await pdfImage.evaluate(image=>image.decode());
+  assert.ok((await pdfImage.evaluate(image=>image.naturalWidth))>=3000,'real PDF pages are rendered as gallery images');
+  await page.evaluate(()=>{
+    const original=File.prototype.arrayBuffer;window.restoreFileReader=()=>{File.prototype.arrayBuffer=original;};
+    File.prototype.arrayBuffer=async function(){if(this.name==='cancelar.pdf')await new Promise(resolve=>setTimeout(resolve,500));return original.call(this);};
+  });
+  await page.locator('#pdf-upload').setInputFiles({name:'cancelar.pdf',mimeType:'application/pdf',buffer:pdfFixture()});
+  await page.getByRole('button',{name:'Cancelar preparação',exact:true}).click();
+  await page.getByText('Preparação cancelada. Nenhum arquivo deste envio foi adicionado.',{exact:true}).waitFor();
+  await page.evaluate(()=>{window.restoreFileReader();delete window.restoreFileReader;});
+  assert.equal(await page.getByText('3 / 40',{exact:true}).count(),1);assert.equal(await page.locator('.document-item').count(),1);
+  await page.locator('#pdf-upload').setInputFiles({name:'muitas-paginas.pdf',mimeType:'application/pdf',buffer:pdfFixture({pages:41})});
+  await page.getByRole('alert').filter({hasText:'O PDF tem 41 páginas.'}).waitFor();assert.equal(await page.locator('.document-item').count(),1);
+  await page.getByLabel('Como usar o PDF',{exact:true}).selectOption('pages');
+  await page.locator('#pdf-upload').setInputFiles({name:'paginas.pdf',mimeType:'application/pdf',buffer:pdfFixture()});
+  await page.getByText('5 / 40',{exact:true}).waitFor();assert.equal(await page.locator('.document-item').count(),1);
+  await page.getByLabel('Como usar o PDF',{exact:true}).selectOption('attachment');
+  await page.locator('#pdf-upload').setInputFiles({name:'so-download.pdf',mimeType:'application/pdf',buffer:pdfFixture()});
+  await page.getByLabel('Nome do PDF 2',{exact:true}).waitFor();assert.equal(await page.getByText('5 / 40',{exact:true}).count(),1);
+  await page.getByLabel('Nome do PDF 1',{exact:true}).fill('Apresentação completa');
+  await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await page.screenshot({path:'test-results/pdf-editor-mobile.png',fullPage:true});await page.setViewportSize({width:1280,height:900});
+  await page.getByRole('button',{name:'Salvar como rascunho',exact:true}).click();
+  await page.getByRole('heading',{name:'Trabalhos',exact:true}).waitFor();
+  const pdfProject=projects.find(project=>project.slug==='teste-de-pdf');
+  assert.equal(pdfProject.documents.length,2);assert.equal(pdfProject.media.length,5);assert.ok(pdfProject.media[0].path.endsWith('.webp'));
+  assert.equal(pdfProject.documents[0].size,pdf.length);assert.equal(createHash('sha256').update(fixtureDocuments.get(pdfProject.documents[0].path)||'MISSING').digest('hex'),createHash('sha256').update(pdf).digest('hex'));assert.ok(tusChunks>=2,'a failed chunk is retried without losing the upload');
+  assert.equal(publication.projects.some(project=>project.slug==='teste-de-pdf'),false,'draft PDFs never enter the visitor snapshot');
+  await page.locator('.work-row').filter({hasText:'Teste de PDF'}).getByRole('button',{name:'Editar',exact:true}).click();
+  assert.equal(await page.getByLabel('Nome do PDF 1',{exact:true}).inputValue(),'Apresentação completa');
+  await page.getByRole('button',{name:'Remover PDF 2',exact:true}).click();
+  await page.getByRole('button',{name:'Salvar e publicar',exact:true}).click();await page.getByRole('heading',{name:'Trabalhos',exact:true}).waitFor();await publishFixture();
+  const pdfVisitor=await context.newPage();pdfVisitor.on('pageerror',error=>errors.push(error.message));
+  await pdfVisitor.goto(origin+base+'projetos/teste-de-pdf/');await pdfVisitor.locator('main[data-publication-ready="true"]').waitFor();
+  assert.equal(await pdfVisitor.locator('.project-documents a').count(),1);assert.equal(await pdfVisitor.locator('.media-layout-gallery img,.project-gallery img').count(),5);
+  const downloading=pdfVisitor.waitForEvent('download');await pdfVisitor.getByRole('link',{name:/Apresentação completa.*Baixar PDF/}).click();const download=await downloading;
+  assert.equal(download.suggestedFilename(),'Apresentação completa.pdf');
+  assert.ok(download.url().includes(publication.projects.find(project=>project.slug==='teste-de-pdf').documents[0].local));
+  const downloaded=await readFile(await download.path());assert.equal(downloaded.length,pdf.length,'download must serve the PDF bytes');assert.equal(createHash('sha256').update(downloaded).digest('hex'),createHash('sha256').update(pdf).digest('hex'));
+  assert.equal(await pdfVisitor.locator('iframe,object,embed').count(),0);await pdfVisitor.close();
+  await page.locator('.work-row').filter({hasText:'Teste de PDF'}).getByRole('button',{name:'Editar',exact:true}).click();
+  page.once('dialog',dialog=>dialog.accept());await page.getByRole('button',{name:'Excluir trabalho',exact:true}).click();
+  await page.getByRole('heading',{name:'Trabalhos',exact:true}).waitFor();await publishFixture();assert.equal(projects.length,6);
   await page.getByRole('button', { name: 'Novo trabalho', exact: true }).click();
   await page.getByLabel('Título', { exact: true }).fill('Novo projeto de teste');
   await page.getByLabel('Categoria', { exact: true }).fill('Identidade visual');

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { publishedRecords, publicationVersion, makeSnapshot, validateSnapshot, snapshotStatus, MAX_PUBLISHED_PROJECTS } from '../src/publication.js';
 import { MAX_IMAGE_SIZE } from '../src/project.js';
+import { DOCUMENT_BUCKET, MAX_PDF_SIZE, hasPDFSignature, projectDocuments } from '../src/documents.js';
 
 export const MAX_SNAPSHOT_BYTES = 512 * 1024 * 1024;
 export const MAX_JSON_BYTES = 16 * 1024 * 1024;
@@ -33,18 +34,32 @@ export async function verifyDirectory(directory) {
   if (json.length > MAX_JSON_BYTES) throw new Error('Publicação acima do limite.');
   const snapshot = validateSnapshot(JSON.parse(json));
   const expected = new Set(snapshot.projects.flatMap(project => project.media.map(media => media.local.replace('published/', ''))));
+  const documents = new Map();
+  for (const project of snapshot.projects) for (const document of projectDocuments(project)) {
+    const name = document.local.replace('published/', '');
+    if (documents.has(name) && documents.get(name) !== document.size) throw new Error('Tamanho de PDF inconsistente.');
+    documents.set(name, document.size);
+  }
   let bytes = json.length;
   for (const name of expected) {
     const file = await readFile(join(directory, name));
     bytes += file.length;
     if (file.length > MAX_IMAGE_SIZE || bytes > MAX_SNAPSHOT_BYTES || name !== `media/${hash(file)}.${imageExtension(file)}`) throw new Error('Arquivo da publicação inválido.');
   }
+  for (const [name, size] of documents) {
+    const file = await readFile(join(directory, name));
+    bytes += file.length;
+    if (file.length !== size || file.length > MAX_PDF_SIZE || bytes > MAX_SNAPSHOT_BYTES || !hasPDFSignature(file) || name !== `documents/${hash(file)}.pdf`) throw new Error('PDF da publicação inválido.');
+  }
   const status = JSON.parse(await readFile(join(directory, 'status.json'), 'utf8'));
   if (JSON.stringify(status) !== JSON.stringify(snapshotStatus(snapshot))) throw new Error('Estado de publicação inconsistente.');
   const entries = await readdir(directory, { withFileTypes: true });
-  if (entries.some(entry => !['portfolio.json','status.json','media'].includes(entry.name) || entry.isSymbolicLink())) throw new Error('Arquivo inesperado na publicação.');
+  if (entries.some(entry => !['portfolio.json','status.json','media','documents'].includes(entry.name) || entry.isSymbolicLink())) throw new Error('Arquivo inesperado na publicação.');
   const mediaFiles = await readdir(join(directory, 'media'), { withFileTypes: true });
   if (mediaFiles.length !== expected.size || mediaFiles.some(entry => !entry.isFile() || !expected.has('media/' + entry.name))) throw new Error('Imagens não referenciadas na publicação.');
+  let documentFiles = [];
+  try { documentFiles = await readdir(join(directory, 'documents'), {withFileTypes:true}); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (documentFiles.length !== documents.size || documentFiles.some(entry => !entry.isFile() || !documents.has('documents/' + entry.name))) throw new Error('PDFs não referenciados na publicação.');
   return snapshot;
 }
 
@@ -78,7 +93,7 @@ function publicRequest(url, key, fetcher) {
 
 export async function readPublishedSource({ url, key, fetcher = fetch }) {
   const request = publicRequest(url, key, fetcher);
-  const params = new URLSearchParams({ select: 'slug,title,category,description,position,status,cover_layout,cover_path,card_layout,media', status: 'eq.published', order: 'position.asc,slug.asc', limit: String(MAX_PUBLISHED_PROJECTS + 1) });
+  const params = new URLSearchParams({ select: 'slug,title,category,description,position,status,cover_layout,cover_path,card_layout,media,documents', status: 'eq.published', order: 'position.asc,slug.asc', limit: String(MAX_PUBLISHED_PROJECTS + 1) });
   const bytes = await limitedBytes(await request('/rest/v1/projects?' + params), MAX_JSON_BYTES);
   const data = JSON.parse(bytes.toString());
   if (!Array.isArray(data) || data.length > MAX_PUBLISHED_PROJECTS || data.some(project => project.status !== 'published')) throw new Error('Resposta pública inválida.');
@@ -98,19 +113,25 @@ export async function exportPublished({ url, key, directory, fetcher = fetch, pu
   const workspace = await mkdtemp(join(tmpdir(), 'camy-publication-'));
   const staged = join(workspace, 'published');
   await mkdir(join(staged, 'media'), { recursive: true });
+  await mkdir(join(staged, 'documents'), { recursive: true });
   try {
     const paths = [...new Set(projects.flatMap(project => project.media.map(media => media.path)))];
+    const documentPaths = new Map();
+    for (const project of projects) for (const document of projectDocuments(project)) {
+      if (documentPaths.has(document.path) && documentPaths.get(document.path) !== document.size) throw new Error('Tamanho de PDF inconsistente.');
+      documentPaths.set(document.path, document.size);
+    }
     const signed = new Map();
     onStage('signing');
-    for (let i = 0; i < paths.length; i += 100) {
-      const requested = paths.slice(i, i + 100);
-      const bytes = await limitedBytes(await request('/storage/v1/object/sign/portfolio', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ paths: requested, expiresIn: 300 }) }), MAX_JSON_BYTES);
+    for (const [bucket, items] of [['portfolio', paths], [DOCUMENT_BUCKET, [...documentPaths.keys()]]]) for (let i = 0; i < items.length; i += 100) {
+      const requested = items.slice(i, i + 100);
+      const bytes = await limitedBytes(await request('/storage/v1/object/sign/' + bucket, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ paths: requested, expiresIn: 300 }) }), MAX_JSON_BYTES);
       const result = JSON.parse(bytes.toString());
       if (!Array.isArray(result) || result.length !== requested.length) throw new Error('Não foi possível preparar as imagens públicas.');
       for (const item of result) {
         if (!requested.includes(item.path) || signed.has(item.path) || item.error || !item.signedURL) throw new Error('Imagem pública indisponível.');
         const address = new URL(item.signedURL.startsWith('/object/') ? '/storage/v1' + item.signedURL : item.signedURL, api);
-        if (address.origin !== api.origin || !address.pathname.startsWith('/storage/v1/object/sign/portfolio/')) throw new Error('Endereço de imagem inválido.');
+        if (address.origin !== api.origin || !address.pathname.startsWith('/storage/v1/object/sign/' + bucket + '/')) throw new Error('Endereço de arquivo inválido.');
         signed.set(item.path, address);
       }
     }
@@ -127,6 +148,17 @@ export async function exportPublished({ url, key, directory, fetcher = fetch, pu
       await writeFile(join(staged, 'media', filename), bytes);
       localPaths.set(path, 'published/media/' + filename);
     }
+    onStage('documents');
+    for (const [path, size] of documentPaths) {
+      const response = await fetcher(signed.get(path), {redirect:'error', signal:AbortSignal.timeout(120000), credentials:'omit'});
+      const bytes = await limitedBytes(response, MAX_PDF_SIZE);
+      if (bytes.length !== size || !hasPDFSignature(bytes)) throw new Error('PDF público inválido ou incompleto.');
+      totalBytes += bytes.length;
+      if (totalBytes > MAX_SNAPSHOT_BYTES - MAX_JSON_BYTES) throw new Error('Os arquivos excedem o limite da publicação.');
+      const filename = `${hash(bytes)}.pdf`;
+      await writeFile(join(staged, 'documents', filename), bytes);
+      localPaths.set(path, 'published/documents/' + filename);
+    }
     // A project removed while files were downloading must not enter the new site.
     onStage('consistency');
     if (await publicationVersion(await records()) !== version) throw new Error('O portfólio mudou durante a publicação. Tente novamente.');
@@ -136,7 +168,7 @@ export async function exportPublished({ url, key, directory, fetcher = fetch, pu
     await writeFile(join(staged, 'status.json'), JSON.stringify(snapshotStatus(snapshot)));
     await verifyDirectory(staged);
     await atomicDirectory(staged, directory);
-    onSummary({ projects: projects.length, images: paths.length, bytes: totalBytes });
+    onSummary({ projects: projects.length, images: paths.length, documents:documentPaths.size, bytes: totalBytes });
     return { snapshot, changed: true, backendAvailable: true };
   } finally { await rm(workspace, { recursive: true, force: true }); }
 }

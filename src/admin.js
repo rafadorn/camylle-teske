@@ -10,8 +10,10 @@ import './image-layout-editor.css';
 import { mountImageLayoutEditor } from './image-layout-editor.js';
 import { mountCoverLayout, bindLayoutDrag } from './admin-layout.js';
 import { CARD_LAYOUTS, IMAGE_WIDTHS, IMAGE_ALIGNS, hasImageLayout, imageWidth, imageAlign } from './layout.js';
-import { client, configured, secureConnection, listProjects, saveProject, uploadImage, removeImages, deleteProject, reorderProjects, savePortfolioLayout, friendlyError } from './backend.js';
-import { slugify, validateImage, validateProject, escapeHTML as e } from './project.js';
+import { client, configured, secureConnection, listProjects, saveProject, uploadImage, uploadDocument, removeImages, removeDocuments, deleteProject, reorderProjects, savePortfolioLayout, friendlyError } from './backend.js';
+import { slugify, validateProject, escapeHTML as e } from './project.js';
+import { MAX_DOCUMENTS, projectDocuments, fileSize } from './documents.js';
+import { prepareImage, preparePDF } from './media-preparation.js';
 import { importInitial, initialImportState } from './import-initial.js';
 import { createAuthBoundary, httpsLocation, sessionExpired } from './security.js';
 
@@ -19,6 +21,7 @@ const root = document.querySelector('#admin');
 const base = import.meta.env.BASE_URL;
 let projects = [], editor = null, dirty = false, saving = false, processingImages = false;
 let imageLayoutEditor = null;
+let preparationController = null, uploadController = null;
 let recovery = new URLSearchParams(location.search).get('senha') === 'alterar';
 const auth = createAuthBoundary();
 let entering = null;
@@ -35,6 +38,8 @@ function message(text, error = false) {
 function busy(button, value) { button.disabled = value; button.setAttribute('aria-busy', String(value)); }
 
 function clearEditor() {
+  preparationController?.abort(); preparationController = null;
+  uploadController?.abort(); uploadController = null;
   imageLayoutEditor?.destroy(); imageLayoutEditor = null;
   for (const media of editor?.media || []) if (media.blob) URL.revokeObjectURL(media.blob);
   editor = null; dirty = false; processingImages = false;
@@ -284,8 +289,10 @@ function openEditor(project) {
     status: 'draft', cover_layout: 'single', cover_path: null, media: [],
   };
   editor.isNew = !project; editor.originalPaths = project?.media.map(m => m.path) || [];
+  editor.documents = projectDocuments(editor);
+  editor.originalDocumentPaths = editor.documents.map(document => document.path);
   dirty = false;
-  root.innerHTML = `<section class="edit-section"><div class="panel-heading"><div><p class="eyebrow">${project ? 'Editar trabalho' : 'Novo trabalho'}</p><h1>${project ? e(project.title) : 'Dê forma à próxima ideia.'}</h1></div><button class="plain" type="button" id="back">Voltar aos trabalhos</button></div>${editorNavigation(project)}<form id="project-form"><div class="editor-grid"><div class="editor-copy"><label>Título<input name="title" value="${e(editor.title)}" maxlength="160" required placeholder="Nome do projeto"></label><label>Categoria<input name="category" value="${e(editor.category)}" maxlength="160" placeholder="Ex.: Identidade visual"></label><label>Sobre o trabalho<textarea name="description" rows="8" maxlength="12000" placeholder="Conte a ideia, o processo e o resultado.">${e(editor.description)}</textarea></label><label>Endereço do trabalho<input name="slug" value="${e(editor.slug)}" maxlength="100" pattern="[a-z0-9]+(-[a-z0-9]+)*" required ${project ? 'readonly' : ''}><small>O endereço fica fixo depois de salvar para preservar os links.</small></label><label>Composição da capa<select name="cover_layout" aria-label="Composição da capa"><option value="single" ${editor.cover_layout === 'single' ? 'selected' : ''}>Uma imagem</option><option value="triptych" ${editor.cover_layout === 'triptych' ? 'selected' : ''}>Três primeiras imagens lado a lado</option></select></label></div><div class="editor-images"><div class="section-heading"><h2>Imagens</h2><span data-count></span></div><p class="muted">Escolha a capa e organize as imagens do projeto.</p><div class="image-layout-launch"><button type="button" class="secondary" data-open-image-layout>Montar layout das imagens</button><p>Abra a montagem visual para posicionar as imagens e ajustar os tamanhos.</p></div><label class="upload-zone"><span>Adicionar imagens</span><small>JPG, PNG ou WebP · até 8 MB por imagem</small><input id="upload" type="file" accept="image/jpeg,image/png,image/webp" multiple></label><div id="media-list"></div><section class="image-layout-section" aria-labelledby="image-layout-title"><h2 id="image-layout-title">Prévia da página do trabalho</h2><p class="muted">Largura e alinhamento mudam a composição. A capa da grade é escolhida separadamente. Salve o trabalho para aplicar.</p><label>Ver imagens em<select id="image-preview-device"><option value="desktop">Computador</option><option value="phone">Celular</option></select></label><div class="media-preview" aria-label="Prévia das imagens do trabalho"></div><button type="button" class="plain" id="reset-image-layout">Restaurar disposição automática</button></section></div></div><p data-message aria-live="polite"></p><div class="save-bar"><span class="save-hint">${editor.status === 'published' ? 'Este trabalho está marcado para publicação.' : 'Rascunhos não entram na próxima publicação.'}</span><div><button type="button" class="secondary" id="draft">Salvar como rascunho</button><button type="submit" class="primary">${editor.status === 'published' ? 'Salvar e manter publicado' : 'Salvar e publicar'}</button></div></div>${project ? '<button type="button" class="delete-button" id="delete">Excluir trabalho</button>' : ''}</form></section>`;
+  root.innerHTML = `<section class="edit-section"><div class="panel-heading"><div><p class="eyebrow">${project ? 'Editar trabalho' : 'Novo trabalho'}</p><h1>${project ? e(project.title) : 'Dê forma à próxima ideia.'}</h1></div><button class="plain" type="button" id="back">Voltar aos trabalhos</button></div>${editorNavigation(project)}<form id="project-form"><div class="editor-grid"><div class="editor-copy"><label>Título<input name="title" value="${e(editor.title)}" maxlength="160" required placeholder="Nome do projeto"></label><label>Categoria<input name="category" value="${e(editor.category)}" maxlength="160" placeholder="Ex.: Identidade visual"></label><label>Sobre o trabalho<textarea name="description" rows="8" maxlength="12000" placeholder="Conte a ideia, o processo e o resultado.">${e(editor.description)}</textarea></label><label>Endereço do trabalho<input name="slug" value="${e(editor.slug)}" maxlength="100" pattern="[a-z0-9]+(-[a-z0-9]+)*" required ${project ? 'readonly' : ''}><small>O endereço fica fixo depois de salvar para preservar os links.</small></label><label>Composição da capa<select name="cover_layout" aria-label="Composição da capa"><option value="single" ${editor.cover_layout === 'single' ? 'selected' : ''}>Uma imagem</option><option value="triptych" ${editor.cover_layout === 'triptych' ? 'selected' : ''}>Três primeiras imagens lado a lado</option></select></label></div><div class="editor-images"><div class="section-heading"><h2>Imagens</h2><span data-count></span></div><p class="muted">Escolha a capa e organize as imagens do projeto.</p><div class="image-layout-launch"><button type="button" class="secondary" data-open-image-layout>Montar layout das imagens</button><p>Abra a montagem visual para posicionar as imagens e ajustar os tamanhos.</p></div><label class="upload-zone"><span>Adicionar imagens</span><small>JPG, PNG ou WebP · até 50 MB por imagem. Arquivos grandes são otimizados antes do envio.</small><input id="upload" type="file" accept="image/jpeg,image/png,image/webp" multiple></label><div id="media-list"></div><section class="image-layout-section" aria-labelledby="image-layout-title"><h2 id="image-layout-title">Prévia da página do trabalho</h2><p class="muted">Largura e alinhamento mudam a composição. A capa da grade é escolhida separadamente. Salve o trabalho para aplicar.</p><label>Ver imagens em<select id="image-preview-device"><option value="desktop">Computador</option><option value="phone">Celular</option></select></label><div class="media-preview" aria-label="Prévia das imagens do trabalho"></div><button type="button" class="plain" id="reset-image-layout">Restaurar disposição automática</button></section></div></div><p data-message aria-live="polite"></p><div class="save-bar"><span class="save-hint">${editor.status === 'published' ? 'Este trabalho está marcado para publicação.' : 'Rascunhos não entram na próxima publicação.'}</span><div><button type="button" class="secondary" id="draft">Salvar como rascunho</button><button type="submit" class="primary">${editor.status === 'published' ? 'Salvar e manter publicado' : 'Salvar e publicar'}</button></div></div>${project ? '<button type="button" class="delete-button" id="delete">Excluir trabalho</button>' : ''}</form></section>`;
   root.querySelector('#back').addEventListener('click', () => { if (leaveEditor()) overview(); });
   root.querySelector('[data-editor-home]').addEventListener('click', () => { if (leaveEditor()) overview(); });
   root.querySelectorAll('[data-editor-step]').forEach(button => button.addEventListener('click', () => {
@@ -331,54 +338,80 @@ function openEditor(project) {
   let customSlug = false;
   form.slug.addEventListener('input', () => { customSlug = true; });
   form.title.addEventListener('input', () => { if (editor.isNew && !customSlug) form.slug.value = slugify(form.title.value); });
-  const markChanged = event => { if (!event.target.matches('#image-preview-device')) dirty = true; };
+  const markChanged = event => { if (!event.target.matches('#image-preview-device,#pdf-mode,#pdf-upload,#upload')) dirty = true; };
   form.addEventListener('input', markChanged);
   form.addEventListener('change', markChanged);
   form.addEventListener('submit', event => { event.preventDefault(); persist('published'); });
   root.querySelector('#draft').addEventListener('click', () => { if (form.reportValidity()) persist('draft'); });
-  root.querySelector('#upload').addEventListener('change', async event => {
+  const pdfPanel = document.createElement('section');
+  pdfPanel.className = 'pdf-editor';
+  pdfPanel.setAttribute('aria-labelledby', 'pdf-title');
+  pdfPanel.innerHTML = '<h2 id="pdf-title">PDFs</h2><p class="muted">Importe as páginas como imagens, anexe o PDF para download ou use as duas opções. Até 40 MB por PDF e 5 anexos por trabalho.</p><label>Como usar o PDF<select id="pdf-mode" aria-label="Como usar o PDF"><option value="both">Páginas na galeria e arquivo para download</option><option value="pages">Somente páginas na galeria</option><option value="attachment">Somente arquivo para download</option></select></label><label class="upload-zone"><span>Adicionar PDF</span><small>As páginas importadas contam no limite de 40 imagens. Escolha uma imagem como capa.</small><input id="pdf-upload" type="file" accept="application/pdf,.pdf"></label><div id="document-list"></div>';
+  root.querySelector('#media-list').before(pdfPanel);
+  const cancelPreparation = document.createElement('button');
+  cancelPreparation.type = 'button'; cancelPreparation.className = 'plain'; cancelPreparation.hidden = true;
+  cancelPreparation.textContent = 'Cancelar preparação';
+  form.querySelector('[data-message]').before(cancelPreparation);
+  cancelPreparation.addEventListener('click', () => preparationController?.abort());
+  async function addFiles(event, isPDF) {
     if (saving || processingImages || !editor) return;
     const input = event.target, files = [...input.files], editing = editor, ticket = auth.capture();
+    if (!files.length) return;
     const current = () => auth.current(ticket) && editor === editing;
-    processingImages = true; input.disabled = true; imageLayoutEditor?.render();
+    preparationController = new AbortController();
+    const signal = preparationController.signal;
+    processingImages = true; imageLayoutEditor?.render();
+    const inputs = [...root.querySelectorAll('#upload,#pdf-upload,#pdf-mode')];
+    inputs.forEach(node => node.disabled = true); cancelPreparation.hidden = false;
     const saveButtons = [...root.querySelectorAll('#project-form button[type="submit"],#draft,#delete')];
     saveButtons.forEach(button => button.disabled = true);
-    message('Preparando as imagens…');
+    message(isPDF ? 'Verificando o PDF…' : 'Preparando as imagens…');
     try {
-      if (editing.media.length + files.length > 40) throw new Error('Use até 40 imagens por trabalho.');
-      files.forEach(validateImage);
-      for (const file of files) {
+      const images = []; let attachment = null;
+      if (isPDF) {
+        const mode = root.querySelector('#pdf-mode').value;
+        if (mode !== 'pages' && editing.documents.length >= MAX_DOCUMENTS) throw new Error('Use até 5 PDFs para download por trabalho.');
+        const prepared = await preparePDF(files[0], {pages:mode !== 'attachment', available:40-editing.media.length, base, signal,
+          onProgress:(page,total)=>{if(current())message(`Preparando página ${page} de ${total}…`);}});
+        images.push(...prepared.images);
+        if (mode !== 'pages') attachment = prepared.file;
+      } else {
+        if (editing.media.length + files.length > 40) throw new Error('Use até 40 imagens por trabalho.');
+        for (const file of files) images.push({file:await prepareImage(file,{signal}),alt:''});
+      }
+      if (!current() || signal.aborted) return;
+      for (const {file,alt} of images) {
         const blob = URL.createObjectURL(file);
-        try {
-          await new Promise((resolve, reject) => { const image = new Image(); image.onload = resolve; image.onerror = () => reject(new Error(`${file.name}: esse arquivo não é uma imagem válida.`)); image.src = blob; });
-        } catch (error) { URL.revokeObjectURL(blob); throw error; }
-        if (!current()) { URL.revokeObjectURL(blob); return; }
         const path = `pending/${crypto.randomUUID()}`;
-        editing.media.push({ path, alt: '', file, blob, url: blob, ...(hasImageLayout(editing) ? { width: 'full', align: 'auto' } : {}) });
+        editing.media.push({ path, alt, file, blob, url: blob, ...(hasImageLayout(editing) ? { width: 'full', align: 'auto' } : {}) });
         if (!editing.cover_path) editing.cover_path = path;
         dirty = true;
       }
+      if (attachment) editing.documents.push({path:`pending/${crypto.randomUUID()}.pdf`,name:attachment.name.slice(0,200),size:attachment.size,file:attachment});
       if (!current()) return;
-      dirty = true; renderMedia(); message('Imagens adicionadas. Salve o trabalho para enviar.');
-    } catch (error) { if (current()) { renderMedia(); message(friendlyError(error), true); } }
+      dirty = true; renderMedia(); renderDocuments(); message(isPDF ? 'PDF preparado. Salve o trabalho para enviar.' : 'Imagens adicionadas. Salve o trabalho para enviar.');
+    } catch (error) { if (current()) { renderMedia(); message(error.name === 'AbortError' ? 'Preparação cancelada. Nenhum arquivo deste envio foi adicionado.' : friendlyError(error), error.name !== 'AbortError'); } }
     finally {
       input.value = '';
       if (current()) {
-        processingImages = false; input.disabled = false; imageLayoutEditor?.render();
+        preparationController = null; processingImages = false; inputs.forEach(node => node.disabled = false); cancelPreparation.hidden = true; imageLayoutEditor?.render();
         root.querySelector('[data-open-image-layout]').disabled = !editing.media.length;
         saveButtons.forEach(button => button.disabled = false);
       }
     }
-  });
+  }
+  root.querySelector('#upload').addEventListener('change', event => addFiles(event, false));
+  root.querySelector('#pdf-upload').addEventListener('change', event => addFiles(event, true));
   root.querySelector('#delete')?.addEventListener('click', async event => {
     if (saving || processingImages) return;
     const editing = editor, ticket = auth.capture();
     const current = () => auth.current(ticket) && editor === editing;
-    if (!confirm(`Excluir “${editor.title}” e as imagens deste trabalho?`)) return;
+    if (!confirm(`Excluir “${editor.title}” e os arquivos deste trabalho?`)) return;
     saving = true; root.querySelectorAll('button,input,textarea,select').forEach(node => node.disabled = true);
     try {
       const paths = [...new Set([...editing.originalPaths, ...editing.media.filter(m => !m.file).map(m => m.path)])];
-      await deleteProject(editing.id, paths, current);
+      const documentPaths = [...new Set([...editing.originalDocumentPaths, ...editing.documents.filter(document => !document.file).map(document => document.path)])];
+      await deleteProject(editing.id, paths, current, documentPaths);
       if (!current()) return;
       const loaded = await listProjects(true);
       if (!current()) return;
@@ -400,7 +433,14 @@ function openEditor(project) {
   });
   form.cover_layout.addEventListener('change', renderImagePreview);
   bindLayoutDrag(root.querySelector('#media-list'), () => editor?.media.map(media => media.path) || [], moveImage, () => Boolean(editor && !saving && !processingImages));
-  renderMedia(); window.scrollTo(0, 0);
+  renderMedia(); renderDocuments(); window.scrollTo(0, 0);
+}
+
+function renderDocuments() {
+  if (!editor) return;
+  root.querySelector('#document-list').innerHTML = editor.documents.map((document,index) => `<div class="document-item"><label>Nome do PDF ${index+1}<input data-document-name="${index}" maxlength="200" value="${e(document.name)}" required></label><div><span class="muted">PDF · ${e(fileSize(document.size))}</span><button type="button" class="plain" data-remove-document="${index}">Remover PDF ${index+1}</button></div></div>`).join('');
+  root.querySelectorAll('[data-document-name]').forEach(input => input.addEventListener('input', () => { if (!saving && editor) { editor.documents[Number(input.dataset.documentName)].name = input.value; dirty = true; } }));
+  root.querySelectorAll('[data-remove-document]').forEach(button => button.addEventListener('click', () => { if (!saving && !processingImages && editor) { editor.documents.splice(Number(button.dataset.removeDocument),1); dirty = true; renderDocuments(); } }));
 }
 
 function renderMedia() {
@@ -449,7 +489,7 @@ function renderImagePreview() { imageLayoutEditor?.render(); }
 
 async function persist(status) {
   if (saving || !editor) return;
-  if (processingImages) { message('Aguarde as imagens terminarem de carregar antes de salvar.', true); return; }
+  if (processingImages) { message('Aguarde a preparação dos arquivos antes de salvar.', true); return; }
   const editing = editor, ticket = auth.capture();
   const current = () => auth.current(ticket) && editor === editing;
   const form = root.querySelector('#project-form');
@@ -457,18 +497,26 @@ async function persist(status) {
     description: form.description.value, cover_layout: form.cover_layout.value, status };
   try { validateProject(record); } catch (error) { message(friendlyError(error), true); return; }
   saving = true; imageLayoutEditor?.render();
+  uploadController = new AbortController();
+  const uploadOptions = label => ({signal:uploadController.signal,onProgress:(sent,total)=>{if(current())message(`Enviando ${label}: ${Math.floor(sent/Math.max(1,total)*100)}%…`);}});
   root.querySelectorAll('button,input,textarea,select').forEach(node => node.disabled = true);
-  message('Enviando imagens e salvando trabalho…');
+  message('Enviando arquivos e salvando trabalho…');
   try {
     for (const media of record.media) if (media.file) {
       const oldPath = media.path;
-      const path = await uploadImage(record.id, media.file);
+      const path = await uploadImage(record.id, media.file, uploadOptions('imagem'));
       if (!current()) return;
       media.path = path;
       media.file = null;
       if (record.cover_path === oldPath) record.cover_path = media.path;
       if (editing.cover_path === oldPath) editing.cover_path = media.path;
     }
+    for (const document of record.documents) if (document.file) {
+      const path = await uploadDocument(record.id, document.file, uploadOptions('PDF'));
+      if (!current()) return;
+      document.path = path; document.file = null;
+    }
+    message('Arquivos enviados. Salvando trabalho…');
     await saveProject(record);
     if (!current()) return;
     // A gravação já foi concluída. Uma falha de atualização da tela não desfaz a publicação.
@@ -476,8 +524,12 @@ async function persist(status) {
     const removed = editing.originalPaths.filter(path => !record.media.some(m => m.path === path));
     let notice = status === 'published' ? 'Trabalho salvo para publicação. Confira abaixo quando a versão pública estiver atualizada.' : 'Rascunho salvo. Se estava publicado, a retirada será aplicada na próxima publicação do site.';
     let cleanupNotice = '';
-    try { await removeImages(removed); }
-    catch (error) { if (!current() || expired(error)) return; cleanupNotice = ' Algumas imagens antigas precisam de limpeza no armazenamento.'; }
+    try {
+      await removeImages(removed);
+      if (!current()) return;
+      await removeDocuments(editing.originalDocumentPaths.filter(path => !record.documents.some(document => document.path === path)));
+    }
+    catch (error) { if (!current() || expired(error)) return; cleanupNotice = ' Alguns arquivos antigos precisam de limpeza no armazenamento.'; }
     if (!current()) return;
     saving = false; leaveEditor();
     try {
@@ -504,13 +556,14 @@ async function persist(status) {
   } catch (error) {
     if (!current() || expired(error)) return;
     saving = false;
+    uploadController = null;
     root.querySelectorAll('button,input,textarea,select').forEach(node => node.disabled = false);
     renderMedia();
     message(friendlyError(error), true);
   }
 }
 
-window.addEventListener('beforeunload', event => { if (dirty || saving) { event.preventDefault(); event.returnValue = ''; } });
+window.addEventListener('beforeunload', event => { if (dirty || saving || processingImages) { event.preventDefault(); event.returnValue = ''; } });
 if (!secureConnection) {
   const secureURL = httpsLocation(location);
   root.innerHTML = `<section class="login-card"><p class="eyebrow">Acesso seguro ao painel</p><h1>Entre pelo endereço seguro.</h1><p>Para proteger sua senha e seus trabalhos, o painel precisa de uma conexão HTTPS.</p>${secureURL ? `<a class="primary" href="${e(secureURL)}">Abrir painel com HTTPS</a><p class="muted">Se o endereço seguro ainda não abrir, aguarde a ativação do certificado do domínio.</p>` : '<p>Abra o painel pelo endereço HTTPS do portfólio.</p>'}</section>`;

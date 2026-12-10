@@ -1,5 +1,5 @@
 import { defineConfig, loadEnv } from 'vite';
-import { readdirSync } from 'node:fs';
+import { readdirSync, mkdirSync, cpSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { validatePublicConfig, withProjectDefaults } from './scripts/public-config.mjs';
 
@@ -16,9 +16,12 @@ function htmlFiles(dir = '.', files = []) {
 export default defineConfig(({ mode }) => {
   const env = withProjectDefaults(loadEnv(mode, process.cwd(), ''));
   validatePublicConfig(env);
+  const publicDir=env.PORTFOLIO_PUBLIC_DIR || 'public';
+  mkdirSync(resolve(publicDir,'pdfjs'),{recursive:true});
+  for(const entry of ['cmaps','standard_fonts','wasm','LICENSE'])cpSync(resolve('node_modules/pdfjs-dist',entry),resolve(publicDir,'pdfjs',entry),{recursive:true});
   return {
     base: env.VITE_BASE_PATH || '/',
-    publicDir: env.PORTFOLIO_PUBLIC_DIR || 'public',
+    publicDir,
     define: {
       'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(env.VITE_SUPABASE_URL),
       'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify(env.VITE_SUPABASE_PUBLISHABLE_KEY),

@@ -135,3 +135,4 @@
  .footer-meta{grid-column:1}.site-footer .back-top{grid-row:2;align-self:end}
 }
 @media(min-width:2000px){.gallery[data-count="5"]{grid-template-rows:500px 360px 580px}}
+.project-documents{margin-top:40px;border-top:1px solid var(--line);padding-top:22px}.project-documents h2{font-weight:400;margin-bottom:12px}.project-documents>a{display:flex;align-items:center;justify-content:space-between;gap:20px;min-height:64px;border-bottom:1px solid var(--line);padding-block:16px;font-size:14px}.project-documents>a>span:first-child{min-width:0;overflow-wrap:anywhere}.project-documents small{display:block;color:var(--muted);font-size:11px;margin-top:6px}.project-documents>a>span:last-child{flex-shrink:0;font-size:12px}.project-documents>a:hover{color:var(--muted)}

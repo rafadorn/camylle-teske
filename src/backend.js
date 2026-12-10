@@ -1,5 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { BUCKET, recordForSave } from './project.js';
+import { DOCUMENT_BUCKET } from './documents.js';
+import { resumableUpload } from './resumable-upload.js';
 import { authOptionsForLocation, secureAuthLocation, sessionExpired } from './security.js';
 
 const url = import.meta.env.VITE_SUPABASE_URL || '';
@@ -65,23 +67,41 @@ export async function savePortfolioLayout(projects) {
   }));
 }
 
-export async function uploadImage(projectId, file) {
-  const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[file.type];
-  const path = `${projectId}/${crypto.randomUUID()}.${extension}`;
-  check(await client.storage.from(BUCKET).upload(path, file, { contentType: file.type, cacheControl: '300', upsert: false }));
-  return path;
+const pendingUploads=new WeakMap();
+async function uploadFile(bucket,projectId,file,{signal,onProgress=()=>{}}={}) {
+  if(signal?.aborted)throw new DOMException('Envio cancelado.','AbortError');
+  const extension={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','application/pdf':'pdf'}[file.type];
+  if(!extension)throw new Error('Formato de arquivo não permitido.');
+  let saved=pendingUploads.get(file);if(!saved){saved=new Map();pendingUploads.set(file,saved);}
+  const id=bucket+'/'+projectId,previous=saved.get(id);
+  const path=previous?.path||`${projectId}/${crypto.randomUUID()}.${extension}`;
+  saved.set(id,{path,url:previous?.url});
+  try {
+    if(file.size>6*1024*1024)await resumableUpload({projectURL:url,key,bucket,path,file,signal,onProgress,resumeURL:previous?.url,
+      getToken:async()=>check(await client.auth.getSession()).session?.access_token});
+    else {onProgress(0,file.size);check(await client.storage.from(bucket).upload(path,file,{contentType:file.type,cacheControl:'300',upsert:false}));onProgress(file.size,file.size);}
+    saved.delete(id);return path;
+  }catch(error){if(error.uploadURL)saved.set(id,{path,url:error.uploadURL});throw error;}
 }
+
+export function uploadImage(projectId,file,options) { return uploadFile(BUCKET,projectId,file,options); }
+export function uploadDocument(projectId,file,options) { return uploadFile(DOCUMENT_BUCKET,projectId,file,options); }
 
 export async function removeImages(paths) {
   if (paths.length) check(await client.storage.from(BUCKET).remove(paths));
 }
 
-export async function deleteProject(id, paths, shouldContinue = () => true) {
+export async function removeDocuments(paths) {
+  if(paths.length)check(await client.storage.from(DOCUMENT_BUCKET).remove(paths));
+}
+
+export async function deleteProject(id, paths, shouldContinue = () => true, documentPaths = []) {
   if (!shouldContinue()) return;
   // Excluir o registro primeiro remove o acesso público mesmo se a limpeza falhar.
   check(await client.from('projects').delete().eq('id', id));
   if (!shouldContinue()) return;
   await removeImages(paths);
+  if(shouldContinue())await removeDocuments(documentPaths);
 }
 
 export async function reorderProjects(ids) {

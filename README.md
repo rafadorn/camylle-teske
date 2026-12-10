@@ -4,7 +4,19 @@ Layout aprovado: capa com Camylle Teske em Bogue-Light, Sobre e Projetos em pág
 
 O título “Vamos conversar?” usa exclusivamente `public/fonts/camy-lettering.woff`, uma recriação visual aproximada aprovada em 11/11/2026. É uma fonte parcial feita a partir de lettering gerado com os prints como referência, com V maiúsculo e interrogação interpretados. Não é a Bogue original e não contém os binários do pacote DEMO. Sua cobertura se limita a espaço, `?`, `V`, `a`, `c`, `e`, `m`, `n`, `o`, `r`, `s` e `v`; não usar em outros textos sem conferir os caracteres.
 
-O código e as versões ficam no GitHub. O GitHub Pages serve o site, as imagens publicadas e o painel `/admin/`. O Supabase guarda login, projetos e originais das novas imagens. A Camy edita no painel; uma publicação no GitHub Actions transforma somente os trabalhos publicados em uma versão estática completa. Visitantes não consultam o banco nem precisam de URLs temporárias para ver os trabalhos.
+O código e as versões ficam no GitHub. O GitHub Pages serve o site, as imagens e PDFs publicados e o painel `/admin/`. O Supabase guarda login, projetos e arquivos enviados pelo painel. A Camy edita no painel; uma publicação no GitHub Actions transforma somente os trabalhos publicados em uma versão estática completa. Visitantes não consultam o banco nem precisam de URLs temporárias para ver os trabalhos.
+
+### Imagens maiores e PDFs
+
+No editor de um trabalho, **Adicionar imagens** aceita JPG, PNG e WebP de até **50 MB**. Acima de 8 MB, o navegador prepara uma versão WebP de até 3200 pixels no lado maior, mantendo o limite de 8 MiB por imagem armazenada. O original maior não é enviado. Imagens menores preservam seus arquivos. A galeria continua limitada a 40 imagens.
+
+Em **PDFs → Como usar o PDF**, escolher páginas na galeria, arquivo para download ou as duas opções. Cada PDF pode ter até **40 MB**. Até **5 PDFs para download** por trabalho; PDFs para download podem ter até 500 páginas. Cada página importada ocupa uma posição da galeria e pode ter largura, alinhamento e ordem ajustados no editor existente. A conversão ocorre no navegador, uma página por vez, sem executar ações, links ou scripts do PDF. PDFs com senha precisam ser exportados sem senha. **Cancelar preparação** descarta a importação corrente. O trabalho só pode ser publicado com uma imagem de capa; uma página importada pode ser escolhida.
+
+Arquivos acima de 6 MiB usam upload retomável TUS com blocos de 6 MiB, progresso e tentativas automáticas. Se o envio falhar, manter a aba aberta e salvar novamente permite retomar o mesmo arquivo sem reiniciar os anteriores. Fechar o editor ou encerrar a sessão cancela a transferência. Não há armazenamento persistente dos identificadores de retomada no dispositivo.
+
+Instalações existentes precisam aplicar `supabase/migrations/20261210103752_larger_media_and_pdf_documents.sql` antes de publicar o novo código. Ela adiciona `projects.documents` opcional e o bucket privado `portfolio-documents` (somente `application/pdf`, 40 MiB), com escrita restrita à allowlist e leitura de visitante somente para anexos referenciados por trabalhos publicados. Novas instalações já incluem essas regras em `schema.sql`. O bucket de imagens e os trabalhos existentes mantêm seus limites e layout.
+
+A publicação copia os PDFs publicados para `published/documents/<sha256>.pdf`, verifica formato, tamanho e integridade e fornece links explícitos **Baixar PDF**. Não incorpora o PDF em iframe nem carrega o arquivo antes do clique. O download preserva o original; validação de formato não é análise antivírus. As imagens e os PDFs compartilham o limite de 512 MiB da cópia estática. Uma exportação incompleta preserva a última publicação verificada. Anexos vazios mantêm o identificador das publicações antigas e as cópias anteriores de imagens continuam restauráveis. Anexos retirados deixam o site na próxima publicação completa; cópias já baixadas pelo visitante não podem ser revogadas.
 
 ### Publicação estática e indisponibilidade do Supabase
 

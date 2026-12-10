@@ -12,7 +12,9 @@
     "test:browser": "node tests/browser.mjs"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.117.3"
+    "@supabase/supabase-js": "^2.117.3",
+    "pdfjs-dist": "6.5.438",
+    "tus-js-client": "4.3.1"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.8",
